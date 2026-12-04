@@ -1,7 +1,666 @@
 -- ============================================================================
--- Me-Kisan OS Combined Admin & Backend Migrations (010 through 019)
+-- Me-Kisan OS Complete Combined Migrations (002 through 019)
 -- Safe & Idempotent: Run once in Supabase Dashboard -> SQL Editor -> Run
 -- ============================================================================
+
+-- >>> START 002_add_per_person_rate_unit.sql <<<
+-- Allow 'per_person' rate_unit on existing Supabase public.providers table
+ALTER TABLE public.providers DROP CONSTRAINT IF EXISTS providers_rate_unit_check;
+ALTER TABLE public.providers
+  ADD CONSTRAINT providers_rate_unit_check
+  CHECK (rate_unit IN ('per_day', 'per_acre', 'per_hour', 'per_person'));
+-- >>> END 002_add_per_person_rate_unit.sql <<<
+
+-- >>> START 003_seller_enquiries.sql <<<
+-- Seller Enquiries table for Machinery, Labor & Krushi Seva Kendra leads
+CREATE TABLE IF NOT EXISTS public.seller_enquiries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  enquiry_code TEXT NOT NULL UNIQUE,
+  target_type TEXT NOT NULL CHECK (target_type IN ('provider', 'shop')),
+  provider_id UUID REFERENCES public.providers(id) ON DELETE CASCADE,
+  shop_id UUID REFERENCES public.agro_shops(id) ON DELETE CASCADE,
+  seller_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  buyer_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  buyer_name TEXT NOT NULL,
+  buyer_phone TEXT NOT NULL,
+  village TEXT NOT NULL,
+  target_name TEXT NOT NULL,
+  message TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'online' CHECK (channel IN ('online', 'whatsapp', 'call')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'contacted', 'resolved', 'closed')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_seller_enquiries_seller ON public.seller_enquiries (seller_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seller_enquiries_buyer ON public.seller_enquiries (buyer_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seller_enquiries_provider ON public.seller_enquiries (provider_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_seller_enquiries_shop ON public.seller_enquiries (shop_id, created_at DESC);
+
+ALTER TABLE public.seller_enquiries ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "enquiries_buyer_or_seller_read" ON public.seller_enquiries;
+CREATE POLICY "enquiries_buyer_or_seller_read" ON public.seller_enquiries
+  FOR SELECT USING (
+    buyer_user_id = auth.uid()
+    OR seller_user_id = auth.uid()
+  );
+
+DROP POLICY IF EXISTS "enquiries_buyer_insert" ON public.seller_enquiries;
+CREATE POLICY "enquiries_buyer_insert" ON public.seller_enquiries
+  FOR INSERT WITH CHECK (buyer_user_id = auth.uid());
+
+DROP POLICY IF EXISTS "enquiries_buyer_or_seller_update" ON public.seller_enquiries;
+CREATE POLICY "enquiries_buyer_or_seller_update" ON public.seller_enquiries
+  FOR UPDATE USING (
+    buyer_user_id = auth.uid()
+    OR seller_user_id = auth.uid()
+  );
+-- >>> END 003_seller_enquiries.sql <<<
+
+-- >>> START 004_photos_column.sql <<<
+-- Optional photo gallery arrays on providers and agro_shops
+ALTER TABLE public.providers
+  ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE public.agro_shops
+  ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- >>> END 004_photos_column.sql <<<
+
+-- >>> START 005_delivery_partners.sql <<<
+-- ============================================================================
+-- Migration 005: MeKisan Delivery Partner Schema (Safe & Additive)
+-- ============================================================================
+-- Non-destructive migration designed to run alongside existing MeKisan OS
+-- tables (public.agro_shops, public.orders) without modifying or breaking
+-- any existing columns, constraints, or RLS policies.
+-- ============================================================================
+
+-- 1. Create public.delivery_partners table
+CREATE TABLE IF NOT EXISTS public.delivery_partners (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID UNIQUE NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  vehicle_type TEXT NOT NULL CHECK (vehicle_type IN ('bike', 'scooter', 'pickup', 'tempo')),
+  vehicle_number TEXT NOT NULL,
+  village TEXT NOT NULL,
+  district TEXT NOT NULL,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  is_online BOOLEAN NOT NULL DEFAULT FALSE,
+  verified BOOLEAN NOT NULL DEFAULT TRUE,
+  profile_photo TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_partners_user_id
+  ON public.delivery_partners(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_partners_online
+  ON public.delivery_partners(is_online)
+  WHERE is_online = TRUE;
+
+-- 2. Additive columns on existing public.orders table
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS delivery_partner_id UUID REFERENCES public.delivery_partners(id) ON DELETE SET NULL;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS delivery_status TEXT DEFAULT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'orders_delivery_status_check'
+      AND conrelid = 'public.orders'::regclass
+  ) THEN
+    ALTER TABLE public.orders
+      ADD CONSTRAINT orders_delivery_status_check
+      CHECK (
+        delivery_status IS NULL OR
+        delivery_status IN ('ready_for_pickup', 'assigned', 'picked_up', 'out_for_delivery', 'delivered')
+      );
+  END IF;
+END $$;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(10, 2) DEFAULT 40;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS pickup_otp TEXT;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS delivery_otp TEXT;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS picked_up_at TIMESTAMPTZ;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS partner_lat DOUBLE PRECISION;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS partner_lng DOUBLE PRECISION;
+
+CREATE INDEX IF NOT EXISTS idx_orders_delivery_available
+  ON public.orders(delivery_mode, status, delivery_partner_id)
+  WHERE delivery_mode = 'delivery' AND delivery_partner_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_orders_delivery_partner_id
+  ON public.orders(delivery_partner_id)
+  WHERE delivery_partner_id IS NOT NULL;
+
+-- 3. Auto-update updated_at trigger for delivery_partners
+CREATE OR REPLACE FUNCTION public.set_delivery_partners_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_delivery_partners_updated_at ON public.delivery_partners;
+CREATE TRIGGER trg_delivery_partners_updated_at
+  BEFORE UPDATE ON public.delivery_partners
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_delivery_partners_updated_at();
+
+-- 4. Enable Row Level Security (RLS)
+ALTER TABLE public.delivery_partners ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+
+-- Policies for public.delivery_partners (idempotent drop + create)
+DROP POLICY IF EXISTS "delivery_partners_select_own" ON public.delivery_partners;
+CREATE POLICY "delivery_partners_select_own"
+  ON public.delivery_partners
+  FOR SELECT
+  TO authenticated
+  USING (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "delivery_partners_insert_own" ON public.delivery_partners;
+CREATE POLICY "delivery_partners_insert_own"
+  ON public.delivery_partners
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (user_id = auth.uid());
+
+DROP POLICY IF EXISTS "delivery_partners_update_own" ON public.delivery_partners;
+CREATE POLICY "delivery_partners_update_own"
+  ON public.delivery_partners
+  FOR UPDATE
+  TO authenticated
+  USING (user_id = auth.uid())
+  WITH CHECK (user_id = auth.uid());
+
+-- Additive SELECT policy on public.orders for delivery partners
+-- (Permissive policies OR together, preserving all existing MeKisan OS farmer/shop policies)
+DROP POLICY IF EXISTS "orders_delivery_partner_select" ON public.orders;
+CREATE POLICY "orders_delivery_partner_select"
+  ON public.orders
+  FOR SELECT
+  TO authenticated
+  USING (
+    delivery_mode = 'delivery'
+    AND (order_code IS NULL OR order_code NOT LIKE 'ENQ-%')
+    AND (
+      (status = 'accepted' AND delivery_partner_id IS NULL)
+      OR EXISTS (
+        SELECT 1
+        FROM public.delivery_partners dp
+        WHERE dp.id = orders.delivery_partner_id
+          AND dp.user_id = auth.uid()
+      )
+    )
+  );
+
+-- 5. Ensure public.orders is in supabase_realtime publication (idempotent)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.orders;
+    EXCEPTION
+      WHEN duplicate_object THEN
+        NULL;
+    END;
+  END IF;
+END $$;
+-- >>> END 005_delivery_partners.sql <<<
+
+-- >>> START 006_kyc_wallet_tracking_qr.sql <<<
+-- ============================================================================
+-- Migration 006: Partner KYC, Bank Details, Wallet Withdrawals,
+-- Live Order Tracking Events & Buyer QR Payment Columns (Safe & Additive)
+-- ============================================================================
+
+-- 1. KYC, Bank & Terms columns on public.delivery_partners
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS aadhaar_front_url TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS aadhaar_back_url TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS selfie_url TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS kyc_status TEXT NOT NULL DEFAULT 'submitted';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'delivery_partners_kyc_status_check'
+      AND conrelid = 'public.delivery_partners'::regclass
+  ) THEN
+    ALTER TABLE public.delivery_partners
+      ADD CONSTRAINT delivery_partners_kyc_status_check
+      CHECK (kyc_status IN ('pending', 'submitted', 'verified', 'rejected'));
+  END IF;
+END $$;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS bank_account_holder TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS bank_account_number TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS bank_ifsc TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS bank_name TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS upi_id TEXT;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS accepted_terms BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS accepted_terms_at TIMESTAMPTZ;
+
+-- 2. Buyer Payment / QR Collection columns on public.orders
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS payment_collected BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS payment_method TEXT;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS payment_collected_at TIMESTAMPTZ;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS payment_reference TEXT;
+
+-- 3. Partner Wallet Withdrawals table
+CREATE TABLE IF NOT EXISTS public.partner_withdrawals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  partner_id UUID NOT NULL REFERENCES public.delivery_partners(id) ON DELETE CASCADE,
+  amount NUMERIC(10, 2) NOT NULL CHECK (amount > 0),
+  bank_account_holder TEXT NOT NULL,
+  bank_account_number TEXT NOT NULL,
+  bank_ifsc TEXT NOT NULL,
+  bank_name TEXT,
+  upi_id TEXT,
+  status TEXT NOT NULL DEFAULT 'transferred' CHECK (status IN ('pending', 'processing', 'transferred', 'failed')),
+  reference_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  transferred_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_partner_withdrawals_partner_id
+  ON public.partner_withdrawals(partner_id, created_at DESC);
+
+ALTER TABLE public.partner_withdrawals ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "partner_withdrawals_select_own" ON public.partner_withdrawals;
+CREATE POLICY "partner_withdrawals_select_own"
+  ON public.partner_withdrawals
+  FOR SELECT
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.delivery_partners dp
+      WHERE dp.id = partner_withdrawals.partner_id
+        AND dp.user_id = auth.uid()
+    )
+  );
+
+-- 4. Live Order Tracking Events table
+CREATE TABLE IF NOT EXISTS public.order_tracking_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  partner_id UUID REFERENCES public.delivery_partners(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_tracking_events_order_id
+  ON public.order_tracking_events(order_id, created_at ASC);
+
+ALTER TABLE public.order_tracking_events ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "order_tracking_events_select_authenticated" ON public.order_tracking_events;
+CREATE POLICY "order_tracking_events_select_authenticated"
+  ON public.order_tracking_events
+  FOR SELECT
+  TO authenticated
+  USING (TRUE);
+
+-- 5. Enable Realtime for tracking events
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.order_tracking_events;
+    EXCEPTION
+      WHEN duplicate_object THEN
+        NULL;
+    END;
+  END IF;
+END $$;
+-- >>> END 006_kyc_wallet_tracking_qr.sql <<<
+
+-- >>> START 007_zomato_dispatch.sql <<<
+-- ============================================================================
+-- Migration 007: Complete Zomato-Style Live Dispatch, Concentric Radius,
+-- Daily GPS Tracking, Per-KM Delivery Fee, OTP -> QR Payment Gate & Realtime
+-- (Safe & Idempotent — also ensures 006 columns & tables exist)
+-- ============================================================================
+
+-- A. Ensure 006 Partner KYC & Bank columns exist on public.delivery_partners
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS aadhaar_front_url TEXT,
+  ADD COLUMN IF NOT EXISTS aadhaar_back_url TEXT,
+  ADD COLUMN IF NOT EXISTS selfie_url TEXT,
+  ADD COLUMN IF NOT EXISTS kyc_status TEXT NOT NULL DEFAULT 'submitted',
+  ADD COLUMN IF NOT EXISTS bank_account_holder TEXT,
+  ADD COLUMN IF NOT EXISTS bank_account_number TEXT,
+  ADD COLUMN IF NOT EXISTS bank_ifsc TEXT,
+  ADD COLUMN IF NOT EXISTS bank_name TEXT,
+  ADD COLUMN IF NOT EXISTS upi_id TEXT,
+  ADD COLUMN IF NOT EXISTS accepted_terms BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS accepted_terms_at TIMESTAMPTZ;
+
+-- B. New 007 Daily GPS + Background Performance Score columns on delivery_partners
+ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS gps_updated_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS completed_deliveries INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS declined_offers INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS rating_score NUMERIC(3, 2) NOT NULL DEFAULT 5.0;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'delivery_partners_kyc_status_check'
+      AND conrelid = 'public.delivery_partners'::regclass
+  ) THEN
+    ALTER TABLE public.delivery_partners
+      ADD CONSTRAINT delivery_partners_kyc_status_check
+      CHECK (kyc_status IN ('pending', 'submitted', 'verified', 'rejected'));
+  END IF;
+END $$;
+
+-- C. Ensure 006 + 007 Order Dispatch, OTP Gate & Payment columns exist on public.orders
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS payment_collected BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS payment_method TEXT,
+  ADD COLUMN IF NOT EXISTS payment_collected_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS payment_reference TEXT,
+  ADD COLUMN IF NOT EXISTS otp_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS otp_verified_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS offered_partner_id UUID REFERENCES public.delivery_partners(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS offer_expires_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS declined_partner_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS search_radius_m INTEGER NOT NULL DEFAULT 100,
+  ADD COLUMN IF NOT EXISTS buyer_lat DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS buyer_lng DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS distance_km NUMERIC(8, 2);
+
+-- D. Ensure 006 tables exist (partner_withdrawals, order_tracking_events)
+CREATE TABLE IF NOT EXISTS public.partner_withdrawals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  partner_id UUID NOT NULL REFERENCES public.delivery_partners(id) ON DELETE CASCADE,
+  amount NUMERIC(10, 2) NOT NULL CHECK (amount > 0),
+  bank_account_holder TEXT NOT NULL,
+  bank_account_number TEXT NOT NULL,
+  bank_ifsc TEXT NOT NULL,
+  bank_name TEXT,
+  upi_id TEXT,
+  status TEXT NOT NULL DEFAULT 'transferred' CHECK (status IN ('pending', 'processing', 'transferred', 'failed')),
+  reference_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  transferred_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_partner_withdrawals_partner_id
+  ON public.partner_withdrawals(partner_id, created_at DESC);
+
+ALTER TABLE public.partner_withdrawals ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "partner_withdrawals_select_own" ON public.partner_withdrawals;
+CREATE POLICY "partner_withdrawals_select_own"
+  ON public.partner_withdrawals FOR SELECT TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.delivery_partners dp
+      WHERE dp.id = partner_withdrawals.partner_id AND dp.user_id = auth.uid()
+    )
+  );
+
+CREATE TABLE IF NOT EXISTS public.order_tracking_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  partner_id UUID REFERENCES public.delivery_partners(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_tracking_events_order_id
+  ON public.order_tracking_events(order_id, created_at ASC);
+
+ALTER TABLE public.order_tracking_events ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "order_tracking_events_select_authenticated" ON public.order_tracking_events;
+CREATE POLICY "order_tracking_events_select_authenticated"
+  ON public.order_tracking_events FOR SELECT TO authenticated USING (TRUE);
+
+-- E. Critical for Live Zomato Realtime UPDATE broadcasts on public.orders
+ALTER TABLE public.orders REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.orders;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.order_tracking_events;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.delivery_partners;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END;
+  END IF;
+END $$;
+-- >>> END 007_zomato_dispatch.sql <<<
+
+-- >>> START 008_orders_cancel_commission.sql <<<
+-- ============================================================================
+-- Migration 008: Order Cancellation Reasons (Buyer / Seller / Partner),
+-- 75/25 Delivery Commission Split (Partner Earning vs Company Fee),
+-- and Safe Schema Alignment for Pre-paid QR & COD Payments
+-- ============================================================================
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS cancel_reason TEXT,
+  ADD COLUMN IF NOT EXISTS cancelled_by TEXT,
+  ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS partner_earning NUMERIC(10, 2),
+  ADD COLUMN IF NOT EXISTS company_fee NUMERIC(10, 2);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'orders_cancelled_by_check'
+      AND conrelid = 'public.orders'::regclass
+  ) THEN
+    ALTER TABLE public.orders
+      ADD CONSTRAINT orders_cancelled_by_check
+      CHECK (cancelled_by IS NULL OR cancelled_by IN ('buyer', 'seller', 'partner'));
+  END IF;
+END $$;
+-- >>> END 008_orders_cancel_commission.sql <<<
+
+-- >>> START 009_platform_fee_billing_tracking.sql <<<
+-- ============================================================================
+-- Migration 009: Platform Fee, Seller Commission Breakdown,
+-- and Zomato-Style Live Order Status & Tracking Timestamps
+-- (Safe & Idempotent for Production PostgreSQL / Supabase)
+-- ============================================================================
+
+-- 1. Admin-configurable Platform Fee & Commission Configuration Table
+CREATE TABLE IF NOT EXISTS public.platform_config (
+  config_key TEXT PRIMARY KEY DEFAULT 'default',
+  platform_fee NUMERIC(10, 2) NOT NULL DEFAULT 5.00 CHECK (platform_fee >= 0),
+  default_commission_percentage NUMERIC(5, 2) NOT NULL DEFAULT 5.00 CHECK (default_commission_percentage >= 0 AND default_commission_percentage <= 50),
+  base_delivery_fee NUMERIC(10, 2) NOT NULL DEFAULT 20.00 CHECK (base_delivery_fee >= 0),
+  per_km_delivery_fee NUMERIC(10, 2) NOT NULL DEFAULT 20.00 CHECK (per_km_delivery_fee >= 0),
+  partner_delivery_share_pct NUMERIC(5, 2) NOT NULL DEFAULT 75.00,
+  company_delivery_share_pct NUMERIC(5, 2) NOT NULL DEFAULT 25.00,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.platform_config (
+  config_key,
+  platform_fee,
+  default_commission_percentage,
+  base_delivery_fee,
+  per_km_delivery_fee,
+  partner_delivery_share_pct,
+  company_delivery_share_pct
+)
+VALUES ('default', 5.00, 5.00, 20.00, 20.00, 75.00, 25.00)
+ON CONFLICT (config_key) DO NOTHING;
+
+ALTER TABLE public.platform_config ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "platform_config_public_read" ON public.platform_config;
+CREATE POLICY "platform_config_public_read"
+  ON public.platform_config FOR SELECT TO anon, authenticated
+  USING (TRUE);
+
+-- 2. Extend public.orders with billing, commission & granular live order_status
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS item_total NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS platform_fee NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS commission_percentage NUMERIC(5, 2) NOT NULL DEFAULT 5.00,
+  ADD COLUMN IF NOT EXISTS commission_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS seller_payout NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS order_status TEXT DEFAULT 'placed',
+  ADD COLUMN IF NOT EXISTS status_timestamps JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'orders_order_status_check'
+      AND conrelid = 'public.orders'::regclass
+  ) THEN
+    ALTER TABLE public.orders
+      ADD CONSTRAINT orders_order_status_check
+      CHECK (
+        order_status IS NULL OR
+        order_status IN (
+          'placed',
+          'accepted',
+          'packed',
+          'picked_up',
+          'out_for_delivery',
+          'delivered',
+          'cancelled',
+          'rejected'
+        )
+      );
+  END IF;
+END $$;
+
+-- 3. Dedicated normalized Order Billing Breakdown ledger table
+CREATE TABLE IF NOT EXISTS public.order_billing_breakdown (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL UNIQUE REFERENCES public.orders(id) ON DELETE CASCADE,
+  item_total NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  platform_fee NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  delivery_fee NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  commission_percentage NUMERIC(5, 2) NOT NULL DEFAULT 5.00,
+  commission_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  seller_net_payout NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  partner_earning NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  company_delivery_share NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  grand_total NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_billing_breakdown_order_id
+  ON public.order_billing_breakdown(order_id);
+
+ALTER TABLE public.order_billing_breakdown ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "order_billing_select_authorized" ON public.order_billing_breakdown;
+CREATE POLICY "order_billing_select_authorized"
+  ON public.order_billing_breakdown FOR SELECT TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.orders o
+      LEFT JOIN public.agro_shops s ON s.id = o.shop_id
+      LEFT JOIN public.delivery_partners dp ON dp.id = o.delivery_partner_id
+      WHERE o.id = order_billing_breakdown.order_id
+        AND (
+          o.farmer_user_id = auth.uid()
+          OR s.owner_user_id = auth.uid()
+          OR dp.user_id = auth.uid()
+        )
+    )
+  );
+
+-- 4. Enable Realtime publication for live order status & billing sync
+ALTER TABLE public.orders REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.order_billing_breakdown;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END;
+    BEGIN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.platform_config;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END;
+  END IF;
+END $$;
+-- >>> END 009_platform_fee_billing_tracking.sql <<<
 
 -- >>> START 010_seeds_fertilizers_pumps_nursery.sql <<<
 -- Migration 010: Expand Marketplace Catalog for Seeds (Biyane), Fertilizers (Khate),
@@ -316,6 +975,7 @@ ALTER TABLE public.agro_shops
 
 -- 4. Extend public.delivery_partners with full KYC docs, device lock, selfie cycle & ₹2,500 COD limit
 ALTER TABLE public.delivery_partners
+  ADD COLUMN IF NOT EXISTS kyc_status TEXT NOT NULL DEFAULT 'submitted',
   ADD COLUMN IF NOT EXISTS email TEXT,
   ADD COLUMN IF NOT EXISTS pan_url TEXT,
   ADD COLUMN IF NOT EXISTS dl_url TEXT,
