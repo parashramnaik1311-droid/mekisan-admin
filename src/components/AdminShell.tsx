@@ -241,11 +241,39 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
     router.refresh();
   };
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncTabFromUrl = () => {
+      const sp = new URLSearchParams(window.location.search);
+      const tabParam = sp.get("tab") as AdminSectionId | null;
+      if (tabParam && canAccessSection(adminRole, tabParam)) {
+        setActiveTab(tabParam);
+      } else {
+        setActiveTab(visibleNav[0]?.id ?? "dashboard");
+      }
+      setNotifOpen(false);
+      setMobileMenuOpen(false);
+    };
+
+    syncTabFromUrl();
+    window.addEventListener("popstate", syncTabFromUrl);
+    return () => window.removeEventListener("popstate", syncTabFromUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminRole]);
+
   const navigateTab = (tab: string) => {
     const target = tab as AdminSectionId;
     if (canAccessSection(adminRole, target)) {
       setActiveTab(target);
       setNotifOpen(false);
+      setMobileMenuOpen(false);
+      if (typeof window !== "undefined") {
+        const current = new URLSearchParams(window.location.search).get("tab");
+        if (current !== target) {
+          const url = target === "dashboard" ? "/" : `/?tab=${target}`;
+          window.history.pushState({ adminTab: target }, "", url);
+        }
+      }
     } else {
       notify(`Role '${ROLE_LABELS[adminRole]}' does not have access to ${tab}.`, "err");
     }
@@ -296,7 +324,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => navigateTab(item.id)}
                   className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
                     active
                       ? "bg-[#1B5E20] text-[#FDD835] shadow-sm"
@@ -417,7 +445,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    setActiveTab(item.id);
+                    navigateTab(item.id);
                     setMobileMenuOpen(false);
                   }}
                   className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-extrabold ${
