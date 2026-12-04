@@ -24,21 +24,17 @@ export async function GET(req: Request) {
     ] = await Promise.all([
       sb
         .from("orders")
-        .select(
-          "id, order_code, farmer_name, farmer_user_id, total_amount, payment_collected, status, order_status, fraud_flagged, payout_hold, buyer_lat, buyer_lng, created_at, agro_shops(shop_name)"
-        )
+        .select("*, agro_shops(shop_name)")
         .order("created_at", { ascending: false })
         .limit(500),
       sb
         .from("bookings")
-        .select("id, estimated_amount, status, created_at")
+        .select("*")
         .order("created_at", { ascending: false })
         .limit(300),
-      sb.from("agro_shops").select("id, shop_name, lat, lng, verified"),
-      sb.from("providers").select("id, verified, available"),
-      sb
-        .from("delivery_partners")
-        .select("id, full_name, lat, lng, kyc_status, is_online, pending_cod_cash"),
+      sb.from("agro_shops").select("*"),
+      sb.from("providers").select("*"),
+      sb.from("delivery_partners").select("*"),
       sb.from("order_refund_requests").select("id, status, refund_amount"),
       sb.from("admin_fraud_alerts").select("id, status, severity"),
       sb.from("seller_withdrawals").select("id, amount, status"),

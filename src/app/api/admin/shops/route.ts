@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
-import { isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
+import {
+  formatErrorMessage,
+  isMissingTableOrColumnError,
+  logAdminAudit,
+} from "@/lib/auditLog";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
@@ -9,31 +13,60 @@ export async function GET(req: Request) {
 
   try {
     const sb = getSupabaseAdmin();
-    const [shopsRes, providersRes, menuRes, reviewsRes, settlementsRes] = await Promise.all([
-      sb.from("agro_shops").select("*").order("created_at", { ascending: false }),
-      sb.from("providers").select("*").order("created_at", { ascending: false }),
-      sb
-        .from("shop_products")
-        .select("*, agro_shops(shop_name), products(name, technical_name, pack_size, type)")
-        .order("updated_at", { ascending: false })
-        .limit(200),
-      sb
-        .from("shop_reviews")
-        .select("*, agro_shops(shop_name)")
-        .order("created_at", { ascending: false })
-        .limit(100),
-      sb
-        .from("seller_settlements")
-        .select("*, agro_shops(shop_name)")
-        .order("created_at", { ascending: false })
-        .limit(120),
-    ]);
+    const [shopsRes, providersRes, menuRes, reviewsRes, settlementsRes, authUsersRes] =
+      await Promise.all([
+        sb.from("agro_shops").select("*").order("created_at", { ascending: false }),
+        sb.from("providers").select("*").order("created_at", { ascending: false }),
+        sb
+          .from("shop_products")
+          .select("*, agro_shops(shop_name), products(name, technical_name, pack_size, type)")
+          .order("updated_at", { ascending: false })
+          .limit(200)
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb
+          .from("shop_reviews")
+          .select("*, agro_shops(shop_name)")
+          .order("created_at", { ascending: false })
+          .limit(100)
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb
+          .from("seller_settlements")
+          .select("*, agro_shops(shop_name)")
+          .order("created_at", { ascending: false })
+          .limit(120)
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb.auth.admin
+          .listUsers({ page: 1, perPage: 200 })
+          .catch(() => ({ data: { users: [] } })),
+      ]);
 
-    if (shopsRes.error) throw shopsRes.error;
-    if (providersRes.error) throw providersRes.error;
+    if (shopsRes.error) throw new Error(shopsRes.error.message);
+    if (providersRes.error) throw new Error(providersRes.error.message);
+
+    const authUserMap = new Map<string, Record<string, unknown>>();
+    for (const u of authUsersRes.data?.users ?? []) {
+      authUserMap.set(u.id, (u.user_metadata || {}) as Record<string, unknown>);
+    }
+
+    const shops = (shopsRes.data ?? []).map((s) => {
+      const meta = s.owner_user_id ? authUserMap.get(String(s.owner_user_id)) : undefined;
+      return {
+        ...s,
+        fraud_strike_count: Math.max(
+          Number(s.fraud_strike_count || 0),
+          Number(meta?.fraud_strike_count || 0)
+        ),
+        blocked_until: s.blocked_until ?? (meta?.blocked_until as string | null) ?? null,
+        is_permanently_blocked: Boolean(
+          s.is_permanently_blocked || meta?.is_permanently_blocked
+        ),
+        suspension_reason:
+          s.suspension_reason ?? (meta?.suspension_reason as string | null) ?? null,
+      };
+    });
 
     return NextResponse.json({
-      shops: shopsRes.data ?? [],
+      shops,
       providers: providersRes.data ?? [],
       shopProducts: menuRes.data ?? [],
       shopReviews: reviewsRes.data ?? [],
@@ -41,7 +74,7 @@ export async function GET(req: Request) {
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load vendors" },
+      { error: formatErrorMessage(err, "Failed to load vendors") },
       { status: 500 }
     );
   }

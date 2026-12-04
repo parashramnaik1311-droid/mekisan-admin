@@ -13,6 +13,7 @@ import {
   Truck,
 } from "lucide-react";
 import type { DeliveryPartnerRow } from "./AdminTypes";
+import StrikeControlBar from "./StrikeControlBar";
 
 interface PartnersKycPanelProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
@@ -98,16 +99,16 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
 
   const q = search.trim().toLowerCase();
   const filtered = partners.filter((p) => {
-    const kyc = (p.kyc_status || "pending").toLowerCase();
+    const kyc = (p.kyc_status || (p.verified ? "verified" : "pending")).toLowerCase();
     if (filter === "pending" && !["pending", "submitted"].includes(kyc)) return false;
     if (filter === "verified" && kyc !== "verified") return false;
     if (filter === "rejected" && kyc !== "rejected") return false;
     if (!q) return true;
     return (
-      p.full_name.toLowerCase().includes(q) ||
-      p.phone.includes(q) ||
-      p.vehicle_number.toLowerCase().includes(q) ||
-      p.village.toLowerCase().includes(q)
+      (p.full_name || "").toLowerCase().includes(q) ||
+      (p.phone || "").includes(q) ||
+      (p.vehicle_number || "").toLowerCase().includes(q) ||
+      (p.village || "").toLowerCase().includes(q)
     );
   });
 
@@ -195,8 +196,8 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                       </button>
                     </div>
                     <p className="text-xs font-semibold text-slate-600 mt-0.5">
-                      {p.phone} • {p.vehicle_type.toUpperCase()} ({p.vehicle_number}) • {p.village},{" "}
-                      {p.district}
+                      {p.phone || "-"} • {(p.vehicle_type || "bike").toUpperCase()} (
+                      {p.vehicle_number || "-"}) • {p.village || "-"}, {p.district || "-"}
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       Rating: ⭐ {p.rating_score ?? 5.0} • Completed: {p.completed_deliveries ?? 0} •
@@ -361,6 +362,20 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                     <span>Warning</span>
                   </button>
                 </div>
+
+                {/* 3-Strike Fraud / Suspicious Activity Progressive Block */}
+                <StrikeControlBar
+                  targetType="partner"
+                  targetId={p.id}
+                  userId={p.user_id}
+                  targetName={p.full_name || "Partner"}
+                  strikeCount={Number(p.fraud_strike_count || 0)}
+                  blockedUntil={p.blocked_until}
+                  isPermanentlyBlocked={p.is_permanently_blocked}
+                  suspensionReason={p.suspension_reason}
+                  onNotify={onNotify}
+                  onUpdated={loadPartners}
+                />
               </div>
             );
           })}

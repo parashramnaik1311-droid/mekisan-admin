@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
-import { logAdminAudit } from "@/lib/auditLog";
+import {
+  formatErrorMessage,
+  isMissingTableOrColumnError,
+  logAdminAudit,
+} from "@/lib/auditLog";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
@@ -9,16 +13,27 @@ export async function GET(req: Request) {
 
   try {
     const sb = getSupabaseAdmin();
-    const [partnersRes, penaltiesRes, unassignedRes] = await Promise.all([
-      sb
-        .from("delivery_partners")
-        .select("*")
-        .order("created_at", { ascending: false }),
+
+    // Primary delivery_partners query with safe fallback if created_at ordering fails
+    let partnersRes = await sb
+      .from("delivery_partners")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (partnersRes.error && isMissingTableOrColumnError(partnersRes.error)) {
+      partnersRes = await sb.from("delivery_partners").select("*");
+    }
+    if (partnersRes.error) {
+      throw new Error(partnersRes.error.message || "Query on delivery_partners failed");
+    }
+
+    const [penaltiesRes, unassignedRes, authUsersRes] = await Promise.all([
       sb
         .from("partner_penalties")
         .select("*")
         .order("created_at", { ascending: false })
-        .limit(100),
+        .limit(100)
+        .then((r) => (r.error ? { data: [] } : r)),
       sb
         .from("orders")
         .select("id, order_code, farmer_name, village, total_amount, status, agro_shops(shop_name)")
@@ -26,17 +41,44 @@ export async function GET(req: Request) {
         .is("delivery_partner_id", null)
         .in("status", ["pending", "accepted"])
         .order("created_at", { ascending: false })
-        .limit(50),
+        .limit(50)
+        .then((r) => (r.error ? { data: [] } : r)),
+      sb.auth.admin
+        .listUsers({ page: 1, perPage: 200 })
+        .catch(() => ({ data: { users: [] } })),
     ]);
-    if (partnersRes.error) throw partnersRes.error;
+
+    const authUserMap = new Map<string, Record<string, unknown>>();
+    for (const u of authUsersRes.data?.users ?? []) {
+      authUserMap.set(u.id, (u.user_metadata || {}) as Record<string, unknown>);
+    }
+
+    const partners = (partnersRes.data ?? []).map((p) => {
+      const meta = p.user_id ? authUserMap.get(String(p.user_id)) : undefined;
+      return {
+        ...p,
+        kyc_status: p.kyc_status ?? (p.verified ? "verified" : "submitted"),
+        fraud_strike_count: Math.max(
+          Number(p.fraud_strike_count || 0),
+          Number(meta?.fraud_strike_count || 0)
+        ),
+        blocked_until: p.blocked_until ?? (meta?.blocked_until as string | null) ?? null,
+        is_permanently_blocked: Boolean(
+          p.is_permanently_blocked || meta?.is_permanently_blocked
+        ),
+        suspension_reason:
+          p.suspension_reason ?? (meta?.suspension_reason as string | null) ?? null,
+      };
+    });
+
     return NextResponse.json({
-      partners: partnersRes.data ?? [],
+      partners,
       penalties: penaltiesRes.data ?? [],
       unassignedOrders: unassignedRes.data ?? [],
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load delivery partners" },
+      { error: formatErrorMessage(err, "Failed to load delivery partners") },
       { status: 500 }
     );
   }
@@ -74,13 +116,23 @@ export async function PATCH(req: Request) {
     const sb = getSupabaseAdmin();
 
     if (body.action === "approve_kyc") {
-      const { data, error } = await sb
+      let { data, error } = await sb
         .from("delivery_partners")
         .update({ kyc_status: "verified", verified: true })
         .eq("id", body.partnerId)
         .select("*")
         .single();
-      if (error) throw error;
+      if (error && isMissingTableOrColumnError(error)) {
+        const retry = await sb
+          .from("delivery_partners")
+          .update({ verified: true })
+          .eq("id", body.partnerId)
+          .select("*")
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -93,13 +145,23 @@ export async function PATCH(req: Request) {
     }
 
     if (body.action === "reject_kyc") {
-      const { data, error } = await sb
+      let { data, error } = await sb
         .from("delivery_partners")
         .update({ kyc_status: "rejected", verified: false, is_online: false })
         .eq("id", body.partnerId)
         .select("*")
         .single();
-      if (error) throw error;
+      if (error && isMissingTableOrColumnError(error)) {
+        const retry = await sb
+          .from("delivery_partners")
+          .update({ verified: false, is_online: false })
+          .eq("id", body.partnerId)
+          .select("*")
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -118,7 +180,7 @@ export async function PATCH(req: Request) {
         .eq("id", body.partnerId)
         .select("*")
         .single();
-      if (error) throw error;
+      if (error) throw new Error(error.message);
       return NextResponse.json({ partner: data });
     }
 
@@ -136,7 +198,7 @@ export async function PATCH(req: Request) {
         .eq("id", body.partnerId)
         .select("*")
         .single();
-      if (error) throw error;
+      if (error) throw new Error(error.message);
       return NextResponse.json({ partner: data });
     }
 
@@ -147,7 +209,7 @@ export async function PATCH(req: Request) {
         .eq("id", body.partnerId)
         .select("*")
         .single();
-      if (error) throw error;
+      if (error) throw new Error(error.message);
       return NextResponse.json({ partner: data });
     }
 
@@ -164,7 +226,7 @@ export async function PATCH(req: Request) {
           updated_at: new Date().toISOString(),
         })
         .eq("id", body.orderId);
-      if (ordErr) throw ordErr;
+      if (ordErr) throw new Error(ordErr.message);
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -181,7 +243,7 @@ export async function PATCH(req: Request) {
       const amount = Math.max(10, Number(body.incentiveAmount || 0));
       const { data: partner } = await sb
         .from("delivery_partners")
-        .select("full_name, bank_account_holder, bank_account_number, bank_ifsc, bank_name, upi_id")
+        .select("*")
         .eq("id", body.partnerId)
         .single();
       if (!partner) {
@@ -199,7 +261,7 @@ export async function PATCH(req: Request) {
         reference_id: `INC-${Date.now().toString().slice(-8)}`,
         payout_mode: body.incentiveNote || "Admin Incentive Bonus",
       });
-      if (wdErr) throw wdErr;
+      if (wdErr) throw new Error(wdErr.message);
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -220,7 +282,7 @@ export async function PATCH(req: Request) {
       }
       const { data: current } = await sb
         .from("delivery_partners")
-        .select("penalty_warnings")
+        .select("*")
         .eq("id", body.partnerId)
         .single();
 
@@ -233,7 +295,7 @@ export async function PATCH(req: Request) {
         amount,
         reason,
       });
-      if (penErr) throw penErr;
+      if (penErr) throw new Error(penErr.message);
 
       const { data, error } = await sb
         .from("delivery_partners")
@@ -241,14 +303,14 @@ export async function PATCH(req: Request) {
         .eq("id", body.partnerId)
         .select("*")
         .single();
-      if (error) throw error;
+      if (error) throw new Error(error.message);
       return NextResponse.json({ partner: data });
     }
 
     return NextResponse.json({ error: "Unsupported action." }, { status: 400 });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Partner update failed" },
+      { error: formatErrorMessage(err, "Partner update failed") },
       { status: 500 }
     );
   }

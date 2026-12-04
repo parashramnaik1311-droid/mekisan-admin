@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AgroShopRow, ProviderRow, ShopProductRow, ShopReviewRow } from "./AdminTypes";
+import StrikeControlBar from "./StrikeControlBar";
 
 interface ShopsProvidersPanelProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
@@ -322,6 +323,20 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                   </button>
                 </div>
               </div>
+
+              {/* 3-Strike Fraud / Suspicious Activity Progressive Block */}
+              <StrikeControlBar
+                targetType="seller"
+                targetId={shop.id}
+                userId={shop.owner_user_id}
+                targetName={shop.shop_name}
+                strikeCount={Number(shop.fraud_strike_count || 0)}
+                blockedUntil={shop.blocked_until}
+                isPermanentlyBlocked={shop.is_permanently_blocked}
+                suspensionReason={shop.suspension_reason}
+                onNotify={onNotify}
+                onUpdated={loadData}
+              />
             </div>
           ))}
         </div>

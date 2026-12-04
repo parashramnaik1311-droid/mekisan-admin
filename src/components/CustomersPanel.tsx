@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Ban, CheckCircle2, Search, Users, Wallet } from "lucide-react";
+import StrikeControlBar from "./StrikeControlBar";
 
 interface CustomerRow {
   userId: string;
@@ -14,6 +15,9 @@ interface CustomerRow {
   walletBalance: number;
   isBlocked: boolean;
   blockedReason: string;
+  fraudStrikeCount?: number;
+  blockedUntil?: string | null;
+  isPermanentlyBlocked?: boolean;
   lastOrderAt: string | null;
   recentOrders: Array<{ id: string; order_code: string; total_amount: number; status: string }>;
 }
@@ -206,9 +210,23 @@ export default function CustomersPanel({ onNotify }: CustomersPanelProps) {
                   }`}
                 >
                   {c.isBlocked ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Ban className="h-3.5 w-3.5" />}
-                  <span>{c.isBlocked ? "Unblock User" : "Block User"}</span>
+                  <span>{c.isBlocked ? "Unblock User" : "Quick Block"}</span>
                 </button>
               </div>
+
+              {/* 3-Strike Fraud / Suspicious Activity Progressive Block */}
+              <StrikeControlBar
+                targetType="buyer"
+                targetId={c.userId}
+                userId={c.userId}
+                targetName={c.name}
+                strikeCount={Number(c.fraudStrikeCount || 0)}
+                blockedUntil={c.blockedUntil}
+                isPermanentlyBlocked={c.isPermanentlyBlocked}
+                suspensionReason={c.blockedReason || null}
+                onNotify={onNotify}
+                onUpdated={loadCustomers}
+              />
             </div>
           ))}
         </div>

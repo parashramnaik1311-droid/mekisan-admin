@@ -54,23 +54,33 @@ export async function GET(req: Request) {
         walletBalance: number;
         isBlocked: boolean;
         blockedReason: string;
+        fraudStrikeCount: number;
+        blockedUntil: string | null;
+        isPermanentlyBlocked: boolean;
         lastOrderAt: string | null;
         recentOrders: CustomerOrderSummary[];
       }
     >();
 
     for (const u of authUsers) {
+      const meta = (u.user_metadata || {}) as Record<string, unknown>;
+      const strikes = Number(meta.fraud_strike_count || 0);
+      const blockedUntil = (meta.blocked_until as string | null) || null;
+      const perm = Boolean(meta.is_permanently_blocked);
       customerMap.set(u.id, {
         userId: u.id,
-        name: (u.user_metadata?.full_name as string) || u.email?.split("@")[0] || "Farmer",
+        name: (meta.full_name as string) || u.email?.split("@")[0] || "Farmer",
         email: u.email || "",
         phone: u.phone || "",
         village: "",
         orderCount: 0,
         totalSpent: 0,
         walletBalance: 0,
-        isBlocked: false,
-        blockedReason: "",
+        isBlocked: perm || Boolean(blockedUntil && new Date(blockedUntil).getTime() > Date.now()),
+        blockedReason: (meta.suspension_reason as string) || "",
+        fraudStrikeCount: strikes,
+        blockedUntil,
+        isPermanentlyBlocked: perm,
         lastOrderAt: null,
         recentOrders: [],
       });
@@ -88,14 +98,31 @@ export async function GET(req: Request) {
         walletBalance: 0,
         isBlocked: false,
         blockedReason: "",
+        fraudStrikeCount: 0,
+        blockedUntil: null,
+        isPermanentlyBlocked: false,
         lastOrderAt: null,
         recentOrders: [],
       };
       existing.phone = existing.phone || p.phone_number || "";
       existing.email = existing.email || p.email || "";
       existing.village = existing.village || (p.village as string) || "";
-      existing.isBlocked = Boolean((p as { is_blocked?: boolean }).is_blocked);
-      existing.blockedReason = (p as { blocked_reason?: string }).blocked_reason || "";
+      existing.isBlocked = existing.isBlocked || Boolean((p as { is_blocked?: boolean }).is_blocked);
+      existing.blockedReason =
+        existing.blockedReason ||
+        (p as { suspension_reason?: string; blocked_reason?: string }).suspension_reason ||
+        (p as { blocked_reason?: string }).blocked_reason ||
+        "";
+      existing.fraudStrikeCount = Math.max(
+        existing.fraudStrikeCount,
+        Number((p as { fraud_strike_count?: number }).fraud_strike_count || 0)
+      );
+      existing.blockedUntil =
+        existing.blockedUntil ??
+        ((p as { blocked_until?: string | null }).blocked_until || null);
+      existing.isPermanentlyBlocked =
+        existing.isPermanentlyBlocked ||
+        Boolean((p as { is_permanently_blocked?: boolean }).is_permanently_blocked);
       customerMap.set(p.user_id, existing);
     }
 
@@ -112,6 +139,9 @@ export async function GET(req: Request) {
         walletBalance: 0,
         isBlocked: false,
         blockedReason: "",
+        fraudStrikeCount: 0,
+        blockedUntil: null,
+        isPermanentlyBlocked: false,
         lastOrderAt: null,
         recentOrders: [],
       };

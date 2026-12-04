@@ -55,6 +55,7 @@ export interface PlatformConfigRow {
 
 export interface AgroShopRow {
   id: string;
+  owner_user_id?: string | null;
   shop_name: string;
   owner_name: string;
   phone: string;
@@ -72,6 +73,10 @@ export interface AgroShopRow {
   commission_percentage?: number | null;
   delivery_radius_km?: number | null;
   seller_rejection_count?: number;
+  fraud_strike_count?: number;
+  blocked_until?: string | null;
+  is_permanently_blocked?: boolean;
+  suspension_reason?: string | null;
   created_at: string;
 }
 
@@ -111,6 +116,7 @@ export interface ShopReviewRow {
 
 export interface DeliveryPartnerRow {
   id: string;
+  user_id?: string | null;
   full_name: string;
   phone: string;
   email?: string | null;
@@ -141,6 +147,10 @@ export interface DeliveryPartnerRow {
   bank_ifsc?: string | null;
   upi_id?: string | null;
   primary_device_id?: string | null;
+  fraud_strike_count?: number;
+  blocked_until?: string | null;
+  is_permanently_blocked?: boolean;
+  suspension_reason?: string | null;
   created_at: string;
 }
 

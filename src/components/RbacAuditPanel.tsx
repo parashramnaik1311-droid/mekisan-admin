@@ -29,12 +29,25 @@ interface AuditLogRow {
   created_at: string;
 }
 
+interface StrikeHistoryRow {
+  id: string;
+  target_type: string;
+  target_id: string;
+  strike_number: number;
+  action_taken: string;
+  reason: string;
+  blocked_until?: string | null;
+  issued_by?: string | null;
+  created_at: string;
+}
+
 export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
   const [subTab, setSubTab] = useState<"roles" | "audit" | "fraud">("roles");
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [staff, setStaff] = useState<StaffRow[]>([]);
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
   const [alerts, setAlerts] = useState<FraudAlertRow[]>([]);
+  const [strikes, setStrikes] = useState<StrikeHistoryRow[]>([]);
 
   const [sEmail, setSEmail] = useState("");
   const [sName, setSName] = useState("");
@@ -43,9 +56,10 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
 
   const loadAll = async () => {
     try {
-      const [rbacRes, secRes] = await Promise.all([
+      const [rbacRes, secRes, strikesRes] = await Promise.all([
         fetch("/api/admin/rbac"),
         fetch("/api/admin/security"),
+        fetch("/api/admin/strikes"),
       ]);
       const rbacJson = (await rbacRes.json()) as {
         migrationMissing?: boolean;
@@ -61,6 +75,10 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
       if (secRes.ok) {
         const secJson = (await secRes.json()) as { alerts?: FraudAlertRow[] };
         setAlerts(secJson.alerts ?? []);
+      }
+      if (strikesRes.ok) {
+        const stJson = (await strikesRes.json()) as { strikes?: StrikeHistoryRow[] };
+        setStrikes(stJson.strikes ?? []);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Load failed", "err");
@@ -252,34 +270,71 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
       )}
 
       {subTab === "fraud" && (
-        <div className="space-y-2.5">
-          {alerts.map((al) => (
-            <div key={al.id} className="rounded-2xl border border-slate-200 bg-white p-4 text-xs space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-black text-rose-700 uppercase">
-                  [{al.severity}] {al.alert_type}
-                </span>
-                <select
-                  value={al.status}
-                  onChange={async (e) => {
-                    await fetch("/api/admin/security", {
-                      method: "PATCH",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ target: "fraud_alert", id: al.id, status: e.target.value }),
-                    });
-                    await loadAll();
-                  }}
-                  className="rounded-lg border border-slate-200 px-2 py-1 font-bold"
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-bold text-amber-950">
+            3-Strike Progressive Enforcement Policy: Strike 1 = Warning + 1 Day Block • Strike 2 = Warning + 7 Days Block • Strike 3 = Lifetime Block (across Partners, Vendors & Buyers).
+          </div>
+
+          {strikes.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-black text-slate-800">
+                Issued 3-Strike Suspensions ({strikes.length})
+              </p>
+              {strikes.map((st) => (
+                <div
+                  key={st.id}
+                  className="rounded-2xl border border-rose-200 bg-rose-50/50 p-3.5 text-xs flex flex-wrap items-center justify-between gap-2"
                 >
-                  <option value="open">open</option>
-                  <option value="reviewed">reviewed</option>
-                  <option value="dismissed">dismissed</option>
-                  <option value="confirmed_fraud">confirmed_fraud</option>
-                </select>
-              </div>
-              <p className="text-slate-700 font-medium">{al.details}</p>
+                  <div>
+                    <span className="rounded-full bg-rose-700 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                      {st.target_type} • Strike {st.strike_number}/3
+                    </span>{" "}
+                    <span className="font-black text-slate-900">{st.action_taken}</span>
+                    <p className="text-slate-700 mt-0.5">{st.reason}</p>
+                    <p className="text-[11px] text-slate-500">
+                      ID: {st.target_id} • By: {st.issued_by || "Admin"}
+                      {st.blocked_until
+                        ? ` • Until: ${new Date(st.blocked_until).toLocaleString("en-IN")}`
+                        : ""}
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {new Date(st.created_at).toLocaleString("en-IN")}
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+
+          <div className="space-y-2.5">
+            {alerts.map((al) => (
+              <div key={al.id} className="rounded-2xl border border-slate-200 bg-white p-4 text-xs space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-rose-700 uppercase">
+                    [{al.severity}] {al.alert_type}
+                  </span>
+                  <select
+                    value={al.status}
+                    onChange={async (e) => {
+                      await fetch("/api/admin/security", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ target: "fraud_alert", id: al.id, status: e.target.value }),
+                      });
+                      await loadAll();
+                    }}
+                    className="rounded-lg border border-slate-200 px-2 py-1 font-bold"
+                  >
+                    <option value="open">open</option>
+                    <option value="reviewed">reviewed</option>
+                    <option value="dismissed">dismissed</option>
+                    <option value="confirmed_fraud">confirmed_fraud</option>
+                  </select>
+                </div>
+                <p className="text-slate-700 font-medium">{al.details}</p>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

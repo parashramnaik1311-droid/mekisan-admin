@@ -1,6 +1,15 @@
 import "server-only";
 import { getSupabaseAdmin } from "./supabaseAdmin";
 
+export function formatErrorMessage(err: unknown, fallback = "Unexpected server error"): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === "object" && "message" in err) {
+    const msg = String((err as { message?: unknown }).message || "").trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
 export function isMissingTableOrColumnError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const record = err as { code?: string; message?: string };
@@ -40,6 +49,6 @@ export async function logAdminAudit(params: {
       ip_address: ip,
     });
   } catch {
-    // Non-blocking audit logging (safe even before migration 018 is applied)
+    // Non-blocking audit logging
   }
 }
