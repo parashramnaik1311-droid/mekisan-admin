@@ -208,11 +208,22 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
         </div>
       ) : subTab === "shops" ? (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {filteredShops.map((shop) => (
-            <div
-              key={shop.id}
-              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
-            >
+          {filteredShops.map((shop) => {
+            const isSellerViolator =
+              Number(shop.seller_rejection_count || 0) >= 2 ||
+              Number(shop.fraud_strike_count || 0) > 0;
+            return (
+              <div
+                key={shop.id}
+                className={`rounded-2xl border bg-white p-4 shadow-sm space-y-3 ${
+                  isSellerViolator ? "border-rose-400 ring-1 ring-rose-300" : "border-slate-200"
+                }`}
+              >
+                {isSellerViolator && (
+                  <div className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-[11px] font-black text-rose-800">
+                    RULE VIOLATION ALERT: Rejections ({shop.seller_rejection_count ?? 0}) / Active Strikes ({shop.fraud_strike_count ?? 0}/3)
+                  </div>
+                )}
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -337,8 +348,9 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                 onNotify={onNotify}
                 onUpdated={loadData}
               />
-            </div>
-          ))}
+              </div>
+            );
+          })}
         </div>
       ) : subTab === "menu" ? (
         <div className="space-y-2">

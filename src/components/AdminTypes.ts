@@ -2,6 +2,10 @@ export interface OverviewKpis {
   todayOrders: number;
   todayRevenue: number;
   activeUsers: number;
+  totalAppUsers: number;
+  buyerUsersCount: number;
+  sellerUsersCount: number;
+  partnerUsersCount: number;
   totalOrders: number;
   activeOrders: number;
   flaggedOrders: number;
@@ -18,9 +22,18 @@ export interface OverviewKpis {
   pendingCodTotal: number;
   pendingRefunds: number;
   openFraudAlerts: number;
+  ruleViolationsCount: number;
   pendingSellerPayouts: number;
   pendingPartnerPayouts: number;
   razorpayCapturedCount: number;
+}
+
+export interface QuickSearchEntry {
+  tab: "orders" | "vendors" | "riders" | "customers";
+  type: string;
+  title: string;
+  sub: string;
+  query: string;
 }
 
 export interface PeakHourBucket {

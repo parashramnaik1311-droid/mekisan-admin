@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
-import { isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
+import { formatErrorMessage, isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 interface CustomerOrderSummary {
@@ -12,6 +12,7 @@ interface CustomerOrderSummary {
   village: string;
   total_amount: number;
   status: string;
+  fraud_flagged?: boolean;
   created_at: string;
 }
 
@@ -21,35 +22,69 @@ export async function GET(req: Request) {
 
   try {
     const sb = getSupabaseAdmin();
-    const [profilesRes, ordersRes, walletRes, authUsersRes] = await Promise.all([
-      sb.from("user_security_profiles").select("*").order("updated_at", { ascending: false }),
-      sb
-        .from("orders")
-        .select("id, order_code, farmer_user_id, farmer_name, mobile, village, total_amount, status, created_at")
-        .order("created_at", { ascending: false })
-        .limit(500),
-      sb
-        .from("buyer_wallet_transactions")
-        .select("id, user_id, tx_type, amount, note, created_at")
-        .order("created_at", { ascending: false })
-        .limit(500),
-      sb.auth.admin.listUsers({ page: 1, perPage: 200 }),
-    ]);
+    const [profilesRes, ordersRes, walletRes, shopsRes, partnersRes, authUsersRes] =
+      await Promise.all([
+        sb
+          .from("user_security_profiles")
+          .select("*")
+          .order("updated_at", { ascending: false })
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb
+          .from("orders")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(500)
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb
+          .from("buyer_wallet_transactions")
+          .select("id, user_id, tx_type, amount, note, created_at")
+          .order("created_at", { ascending: false })
+          .limit(500)
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb
+          .from("agro_shops")
+          .select("id, owner_user_id, shop_name, owner_name, phone, village, district, seller_rejection_count")
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb
+          .from("delivery_partners")
+          .select("id, user_id, full_name, phone, village, district, verified")
+          .then((r) => (r.error ? { data: [] } : r)),
+        sb.auth.admin
+          .listUsers({ page: 1, perPage: 300 })
+          .catch(() => ({ data: { users: [] } })),
+      ]);
 
-    const profiles = profilesRes.data ?? [];
+    const profiles = (profilesRes.data ?? []) as Array<Record<string, unknown>>;
     const orders = (ordersRes.data ?? []) as CustomerOrderSummary[];
-    const walletTxs = walletRes.data ?? [];
+    const walletTxs = (walletRes.data ?? []) as Array<Record<string, unknown>>;
+    const shops = (shopsRes.data ?? []) as Array<Record<string, unknown>>;
+    const partners = (partnersRes.data ?? []) as Array<Record<string, unknown>>;
     const authUsers = authUsersRes.data?.users ?? [];
+
+    const sellerByUserId = new Map<string, string>();
+    for (const s of shops) {
+      if (s.owner_user_id) sellerByUserId.set(String(s.owner_user_id), String(s.shop_name || "Shop"));
+    }
+
+    const partnerByUserId = new Map<string, string>();
+    for (const p of partners) {
+      if (p.user_id) partnerByUserId.set(String(p.user_id), String(p.full_name || "Partner"));
+    }
 
     const customerMap = new Map<
       string,
       {
         userId: string;
+        targetType: "buyer" | "seller" | "partner";
+        targetId: string;
+        roles: Array<"buyer" | "seller" | "partner">;
         name: string;
         email: string;
         phone: string;
         village: string;
+        shopName?: string;
         orderCount: number;
+        cancelledCount: number;
         totalSpent: number;
         walletBalance: number;
         isBlocked: boolean;
@@ -57,6 +92,7 @@ export async function GET(req: Request) {
         fraudStrikeCount: number;
         blockedUntil: string | null;
         isPermanentlyBlocked: boolean;
+        ruleViolationNote: string | null;
         lastOrderAt: string | null;
         recentOrders: CustomerOrderSummary[];
       }
@@ -67,13 +103,34 @@ export async function GET(req: Request) {
       const strikes = Number(meta.fraud_strike_count || 0);
       const blockedUntil = (meta.blocked_until as string | null) || null;
       const perm = Boolean(meta.is_permanently_blocked);
+      const roles: Array<"buyer" | "seller" | "partner"> = [];
+      if (sellerByUserId.has(u.id)) roles.push("seller");
+      if (partnerByUserId.has(u.id)) roles.push("partner");
+      if (roles.length === 0) roles.push("buyer");
+
+      const primaryType: "buyer" | "seller" | "partner" = partnerByUserId.has(u.id)
+        ? "partner"
+        : sellerByUserId.has(u.id)
+        ? "seller"
+        : "buyer";
+
       customerMap.set(u.id, {
         userId: u.id,
-        name: (meta.full_name as string) || u.email?.split("@")[0] || "Farmer",
+        targetType: primaryType,
+        targetId: u.id,
+        roles,
+        name:
+          (meta.full_name as string) ||
+          partnerByUserId.get(u.id) ||
+          sellerByUserId.get(u.id) ||
+          u.email?.split("@")[0] ||
+          "User",
         email: u.email || "",
         phone: u.phone || "",
         village: "",
+        shopName: sellerByUserId.get(u.id),
         orderCount: 0,
+        cancelledCount: 0,
         totalSpent: 0,
         walletBalance: 0,
         isBlocked: perm || Boolean(blockedUntil && new Date(blockedUntil).getTime() > Date.now()),
@@ -81,19 +138,26 @@ export async function GET(req: Request) {
         fraudStrikeCount: strikes,
         blockedUntil,
         isPermanentlyBlocked: perm,
+        ruleViolationNote: null,
         lastOrderAt: null,
         recentOrders: [],
       });
     }
 
     for (const p of profiles) {
-      const existing = customerMap.get(p.user_id) || {
-        userId: p.user_id,
-        name: (p.full_name as string) || p.email || p.phone_number || "User",
-        email: p.email || "",
-        phone: p.phone_number || "",
+      const uid = String(p.user_id || "");
+      if (!uid) continue;
+      const existing = customerMap.get(uid) || {
+        userId: uid,
+        targetType: "buyer" as const,
+        targetId: uid,
+        roles: ["buyer"] as Array<"buyer" | "seller" | "partner">,
+        name: (p.full_name as string) || (p.email as string) || (p.phone_number as string) || "User",
+        email: (p.email as string) || "",
+        phone: (p.phone_number as string) || "",
         village: (p.village as string) || "",
         orderCount: 0,
+        cancelledCount: 0,
         totalSpent: 0,
         walletBalance: 0,
         isBlocked: false,
@@ -101,40 +165,36 @@ export async function GET(req: Request) {
         fraudStrikeCount: 0,
         blockedUntil: null,
         isPermanentlyBlocked: false,
+        ruleViolationNote: null,
         lastOrderAt: null,
         recentOrders: [],
       };
-      existing.phone = existing.phone || p.phone_number || "";
-      existing.email = existing.email || p.email || "";
-      existing.village = existing.village || (p.village as string) || "";
-      existing.isBlocked = existing.isBlocked || Boolean((p as { is_blocked?: boolean }).is_blocked);
+      existing.phone = existing.phone || String(p.phone_number || "");
+      existing.email = existing.email || String(p.email || "");
+      existing.village = existing.village || String(p.village || "");
+      existing.isBlocked = existing.isBlocked || Boolean(p.is_blocked);
       existing.blockedReason =
-        existing.blockedReason ||
-        (p as { suspension_reason?: string; blocked_reason?: string }).suspension_reason ||
-        (p as { blocked_reason?: string }).blocked_reason ||
-        "";
+        existing.blockedReason || String(p.suspension_reason || p.blocked_reason || "");
       existing.fraudStrikeCount = Math.max(
         existing.fraudStrikeCount,
-        Number((p as { fraud_strike_count?: number }).fraud_strike_count || 0)
+        Number(p.fraud_strike_count || 0)
       );
-      existing.blockedUntil =
-        existing.blockedUntil ??
-        ((p as { blocked_until?: string | null }).blocked_until || null);
-      existing.isPermanentlyBlocked =
-        existing.isPermanentlyBlocked ||
-        Boolean((p as { is_permanently_blocked?: boolean }).is_permanently_blocked);
-      customerMap.set(p.user_id, existing);
+      customerMap.set(uid, existing);
     }
 
     for (const o of orders) {
       if (!o.farmer_user_id) continue;
       const c = customerMap.get(o.farmer_user_id) || {
         userId: o.farmer_user_id,
+        targetType: "buyer" as const,
+        targetId: o.farmer_user_id,
+        roles: ["buyer"] as Array<"buyer" | "seller" | "partner">,
         name: o.farmer_name || "Farmer",
         email: "",
         phone: o.mobile || "",
         village: o.village || "",
         orderCount: 0,
+        cancelledCount: 0,
         totalSpent: 0,
         walletBalance: 0,
         isBlocked: false,
@@ -142,13 +202,19 @@ export async function GET(req: Request) {
         fraudStrikeCount: 0,
         blockedUntil: null,
         isPermanentlyBlocked: false,
+        ruleViolationNote: null,
         lastOrderAt: null,
         recentOrders: [],
       };
+      if (!c.roles.includes("buyer")) c.roles.push("buyer");
       c.name = o.farmer_name || c.name;
       c.phone = o.mobile || c.phone;
       c.village = o.village || c.village;
       c.orderCount += 1;
+      if (o.status === "cancelled") c.cancelledCount += 1;
+      if (o.fraud_flagged) {
+        c.ruleViolationNote = "Fraud-flagged order detected (collusion/device/GPS rule).";
+      }
       if (o.status !== "cancelled" && o.status !== "rejected") {
         c.totalSpent += Number(o.total_amount || 0);
       }
@@ -162,20 +228,40 @@ export async function GET(req: Request) {
     }
 
     for (const tx of walletTxs) {
-      const c = customerMap.get(tx.user_id);
+      const c = customerMap.get(String(tx.user_id || ""));
       if (!c) continue;
       const amt = Number(tx.amount || 0);
       c.walletBalance += tx.tx_type === "refund_credit" ? amt : -amt;
+    }
+
+    for (const c of customerMap.values()) {
+      if (c.cancelledCount >= 3 && !c.ruleViolationNote) {
+        c.ruleViolationNote = `High cancellations (${c.cancelledCount} cancelled orders).`;
+      }
     }
 
     const customers = Array.from(customerMap.values()).sort(
       (a, b) => b.orderCount - a.orderCount || b.totalSpent - a.totalSpent
     );
 
-    return NextResponse.json({ customers });
+    return NextResponse.json({
+      customers,
+      counts: {
+        total: customers.length,
+        buyers: customers.filter((c) => c.roles.includes("buyer")).length,
+        sellers: Math.max(
+          customers.filter((c) => c.roles.includes("seller")).length,
+          shops.length
+        ),
+        partners: Math.max(
+          customers.filter((c) => c.roles.includes("partner")).length,
+          partners.length
+        ),
+      },
+    });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load customers" },
+      { error: formatErrorMessage(err, "Failed to load customers") },
       { status: 500 }
     );
   }
@@ -213,16 +299,11 @@ export async function PATCH(req: Request) {
         },
         { onConflict: "user_id" }
       );
-      if (error && !isMissingTableOrColumnError(error)) throw error;
-      if (error && isMissingTableOrColumnError(error)) {
-        return NextResponse.json(
-          {
-            error:
-              "Run migration 018_admin_control_center.sql in Supabase SQL Editor to persist customer block status.",
-          },
-          { status: 409 }
-        );
-      }
+      if (error && !isMissingTableOrColumnError(error)) throw new Error(error.message);
+      await sb.auth.admin
+        .updateUserById(body.userId, { ban_duration: body.isBlocked ? "876000h" : "none" })
+        .catch(() => null);
+
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -243,7 +324,7 @@ export async function PATCH(req: Request) {
         amount: amt,
         note: `Admin Wallet Credit: ${body.note || "Goodwill credit"} (${auth.session.email})`,
       });
-      if (error) throw error;
+      if (error) throw new Error(error.message);
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -259,7 +340,7 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Customer action failed" },
+      { error: formatErrorMessage(err, "Customer action failed") },
       { status: 500 }
     );
   }

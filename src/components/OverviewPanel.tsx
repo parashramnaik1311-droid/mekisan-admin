@@ -15,6 +15,7 @@ import {
   Truck,
   Users,
 } from "lucide-react";
+import type { RuleViolationItem } from "@/lib/ruleViolations";
 import type {
   AdminOrderRow,
   LiveMapPoint,
@@ -28,9 +29,11 @@ interface OverviewPanelProps {
   peakHours: PeakHourBucket[];
   liveMapPoints: LiveMapPoint[];
   cancelledFailedOrders: AdminOrderRow[];
+  ruleViolations: RuleViolationItem[];
   platformConfig: PlatformConfigRow | null;
   loading: boolean;
   onNavigateTab: (tab: string) => void;
+  onIssueViolationStrike: (v: RuleViolationItem) => Promise<void>;
   onRefresh: () => void;
 }
 
@@ -39,9 +42,11 @@ export default function OverviewPanel({
   peakHours,
   liveMapPoints,
   cancelledFailedOrders,
+  ruleViolations,
   platformConfig,
   loading,
   onNavigateTab,
+  onIssueViolationStrike,
   onRefresh,
 }: OverviewPanelProps) {
   if (loading && !kpis) {
@@ -54,7 +59,6 @@ export default function OverviewPanel({
 
   const maxHourOrders = Math.max(1, ...peakHours.map((h) => h.orders));
 
-  // Normalize coordinates onto a clean SVG radar box (100x100)
   const lats = liveMapPoints.map((p) => p.lat);
   const lngs = liveMapPoints.map((p) => p.lng);
   const minLat = lats.length ? Math.min(...lats) : 19;
@@ -71,6 +75,41 @@ export default function OverviewPanel({
     };
   };
 
+  const userSegments = [
+    {
+      label: "Total App Users",
+      value: kpis?.totalAppUsers ?? kpis?.activeUsers ?? 0,
+      sub: "Combined unique accounts",
+      icon: Users,
+      accent: "border-emerald-300 bg-emerald-50 text-emerald-950",
+      tab: "customers",
+    },
+    {
+      label: "Buyers (शेतकरी / ग्राहक)",
+      value: kpis?.buyerUsersCount ?? 0,
+      sub: "Buyer app accounts & orders",
+      icon: Users,
+      accent: "border-blue-200 bg-blue-50 text-blue-950",
+      tab: "customers",
+    },
+    {
+      label: "Sellers (कृषी दुकाने / सेवा)",
+      value: kpis?.sellerUsersCount ?? kpis?.totalShops ?? 0,
+      sub: `${kpis?.pendingShopApprovals ?? 0} pending KYC • ${kpis?.totalProviders ?? 0} providers`,
+      icon: Store,
+      accent: "border-amber-200 bg-amber-50 text-amber-950",
+      tab: "vendors",
+    },
+    {
+      label: "Partners (डिलिव्हरी रायडर्स)",
+      value: kpis?.partnerUsersCount ?? kpis?.totalPartners ?? 0,
+      sub: `${kpis?.onlinePartners ?? 0} online • ${kpis?.pendingKycPartners ?? 0} pending KYC`,
+      icon: Truck,
+      accent: "border-purple-200 bg-purple-50 text-purple-950",
+      tab: "riders",
+    },
+  ];
+
   const cards = [
     {
       label: "Today's Orders (आजच्या ऑर्डर्स)",
@@ -85,43 +124,19 @@ export default function OverviewPanel({
       value: `₹${Math.round(kpis?.todayRevenue ?? 0).toLocaleString("en-IN")}`,
       sub: `Total GMV: ₹${Math.round(kpis?.totalGmv ?? 0).toLocaleString("en-IN")}`,
       icon: IndianRupee,
-      tone: "bg-emerald-50 text-emerald-900 border-emerald-200",
+      tone: "bg-white text-slate-900 border-slate-200",
       tab: "finance",
     },
     {
-      label: "Active Users (Buyers)",
-      value: String(kpis?.activeUsers ?? 0),
-      sub: `${kpis?.pendingRefunds ?? 0} pending refund requests`,
-      icon: Users,
-      tone: "bg-white text-slate-900 border-slate-200",
-      tab: "customers",
-    },
-    {
-      label: "Active Riders Online",
-      value: `${kpis?.onlinePartners ?? 0} / ${kpis?.totalPartners ?? 0}`,
-      sub: `${kpis?.pendingKycPartners ?? 0} KYC pending • ₹${Math.round(kpis?.pendingCodTotal ?? 0)} COD`,
-      icon: Truck,
-      tone: (kpis?.pendingKycPartners ?? 0) > 0 ? "bg-amber-50 text-amber-900 border-amber-300" : "bg-white text-slate-900 border-slate-200",
-      tab: "riders",
-    },
-    {
-      label: "Vendors / Shops",
-      value: String(kpis?.totalShops ?? 0),
-      sub: `${kpis?.pendingShopApprovals ?? 0} unverified • ${kpis?.totalProviders ?? 0} machinery`,
-      icon: Store,
-      tone: (kpis?.pendingShopApprovals ?? 0) > 0 ? "bg-amber-50 text-amber-900 border-amber-300" : "bg-white text-slate-900 border-slate-200",
-      tab: "vendors",
-    },
-    {
-      label: "Open Fraud / Failed Alerts",
-      value: String((kpis?.openFraudAlerts ?? 0) + (kpis?.flaggedOrders ?? 0)),
-      sub: `${kpis?.openFraudAlerts ?? 0} open alerts • ${kpis?.flaggedOrders ?? 0} payout holds`,
+      label: "Rule Violations & Fraud Alerts",
+      value: String(ruleViolations.length),
+      sub: `${kpis?.flaggedOrders ?? 0} flagged orders • 3-Strike Active`,
       icon: ShieldAlert,
       tone:
-        (kpis?.openFraudAlerts ?? 0) + (kpis?.flaggedOrders ?? 0) > 0
+        ruleViolations.length > 0
           ? "bg-rose-50 text-rose-800 border-rose-300"
           : "bg-white text-slate-900 border-slate-200",
-      tab: "orders",
+      tab: "rbac",
     },
   ];
 
@@ -131,7 +146,7 @@ export default function OverviewPanel({
         <div>
           <h2 className="text-xl font-black text-slate-900">Executive Dashboard</h2>
           <p className="text-xs font-medium text-slate-500">
-            Real-time orders, active riders, live geo-radar, peak hours & alerts
+            Separated Buyer/Seller/Partner counts, live rule violation alerts & operations telemetry
           </p>
         </div>
         <button
@@ -140,12 +155,86 @@ export default function OverviewPanel({
           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-700 hover:bg-slate-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>Refresh Dashboard</span>
+          <span>Refresh Live Data</span>
         </button>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+      {/* Separated App Users Strip (Total / Buyers / Sellers / Partners) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {userSegments.map((seg) => {
+          const Icon = seg.icon;
+          return (
+            <button
+              key={seg.label}
+              type="button"
+              onClick={() => onNavigateTab(seg.tab)}
+              className={`rounded-2xl border p-4 text-left shadow-sm transition hover:shadow-md ${seg.accent}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wide opacity-80">
+                  {seg.label}
+                </span>
+                <Icon className="h-4 w-4 opacity-80" />
+              </div>
+              <p className="mt-1.5 text-2xl font-black">{seg.value}</p>
+              <p className="mt-0.5 text-[11px] font-semibold opacity-75">{seg.sub}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Rule Violations Highlight Panel */}
+      {ruleViolations.length > 0 && (
+        <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-black text-rose-900 flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-rose-700" />
+              Rule Violation Alerts — Immediate Admin Attention ({ruleViolations.length})
+            </h3>
+            <span className="text-[11px] font-bold text-rose-700">
+              Strike 1: 1d Block • Strike 2: 7d Block • Strike 3: Lifetime Block
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 text-xs">
+            {ruleViolations.slice(0, 6).map((v) => (
+              <div
+                key={v.id}
+                className="rounded-xl border border-rose-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-rose-700 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                      {v.userType}
+                    </span>
+                    <span className="font-black text-slate-900 truncate">{v.name}</span>
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">
+                      {v.ruleCode}
+                    </span>
+                    {v.strikeCount > 0 && (
+                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-800">
+                        Strikes: {v.strikeCount}/3
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">{v.description}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onIssueViolationStrike(v)}
+                  className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-rose-700 shrink-0"
+                >
+                  {v.isPermanentlyBlocked
+                    ? "Lifetime Blocked"
+                    : `Strike ${Math.min(3, v.strikeCount + 1)}/3`}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Operations KPI Cards */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         {cards.map((card) => {
           const Icon = card.icon;
           return (
@@ -170,7 +259,6 @@ export default function OverviewPanel({
 
       {/* Live Order Map + Peak Hours Chart */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Live Geo Map Radar */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
@@ -184,7 +272,7 @@ export default function OverviewPanel({
             </div>
           </div>
 
-          <div className="rounded-xl border border-emerald-100 bg-[#F4F9F2] p-3">
+          <div className="rounded-xl border border-emerald-100 bg-slate-50 p-3">
             {liveMapPoints.length === 0 ? (
               <p className="py-16 text-center text-xs font-bold text-slate-500">
                 No GPS coordinates recorded yet.
@@ -241,7 +329,6 @@ export default function OverviewPanel({
           </div>
         </div>
 
-        {/* Peak Hours Chart */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">

@@ -6,8 +6,56 @@
   color-scheme: light;
 }
 
+html.dark {
+  color-scheme: dark;
+}
+
 body {
   background-color: #f4f7f3;
   color: #0f1f14;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+html.dark body {
+  background-color: #09130d;
+  color: #e6f2ea;
+}
+
+html.dark main .bg-white {
+  background-color: #112018;
+  border-color: #21382a;
+  color: #e6f2ea;
+}
+
+html.dark main .bg-slate-50,
+html.dark main .bg-slate-100 {
+  background-color: #0d1912;
+  border-color: #21382a;
+}
+
+html.dark main input,
+html.dark main select,
+html.dark main textarea {
+  background-color: #0a150f;
+  border-color: #274232;
+  color: #ecf7ef;
+}
+
+html.dark main .text-slate-900 {
+  color: #f1f7f3;
+}
+
+html.dark main .text-slate-800,
+html.dark main .text-slate-700 {
+  color: #cfe3d5;
+}
+
+html.dark main .text-slate-600,
+html.dark main .text-slate-500 {
+  color: #93b09c;
+}
+
+html.dark main .border-slate-200,
+html.dark main .border-slate-100 {
+  border-color: #21382a;
 }

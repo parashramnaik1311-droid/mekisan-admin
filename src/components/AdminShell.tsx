@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   BarChart2,
+  Bell,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -11,21 +12,27 @@ import {
   Megaphone,
   Menu,
   MessageSquare,
+  Moon,
   Package,
+  Search,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Store,
+  Sun,
   Truck,
   Users,
   X,
 } from "lucide-react";
 import { canAccessSection, ROLE_LABELS, type AdminRole, type AdminSectionId } from "@/lib/rbac";
+import type { RuleViolationItem } from "@/lib/ruleViolations";
 import type {
   AdminOrderRow,
   LiveMapPoint,
   OverviewKpis,
   PeakHourBucket,
   PlatformConfigRow,
+  QuickSearchEntry,
 } from "./AdminTypes";
 import OverviewPanel from "./OverviewPanel";
 import OrdersBookingsPanel from "./OrdersBookingsPanel";
@@ -55,13 +62,13 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "orders", label: "Order Management", icon: Package },
   { id: "vendors", label: "Vendor Management", icon: Store },
   { id: "riders", label: "Rider Management", icon: Truck },
-  { id: "customers", label: "Customer Management", icon: Users },
+  { id: "customers", label: "App Users (Buyer/Seller/Rider)", icon: Users },
   { id: "marketing", label: "Offers & Marketing", icon: Megaphone },
   { id: "finance", label: "Payments & Finance", icon: Landmark },
   { id: "zones", label: "Delivery & Zones", icon: MapPin },
   { id: "support", label: "Support / Disputes", icon: MessageSquare },
   { id: "analytics", label: "Reports & Analytics", icon: BarChart2 },
-  { id: "rbac", label: "Roles & Audit Logs", icon: ShieldCheck },
+  { id: "rbac", label: "Roles, Violations & Audit", icon: ShieldCheck },
   { id: "settings", label: "App & System Settings", icon: Settings },
 ];
 
@@ -71,17 +78,48 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
   const [activeTab, setActiveTab] = useState<AdminSectionId>(visibleNav[0]?.id ?? "dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const [darkMode, setDarkMode] = useState(false);
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [notifOpen, setNotifOpen] = useState(false);
+
   const [kpis, setKpis] = useState<OverviewKpis | null>(null);
   const [peakHours, setPeakHours] = useState<PeakHourBucket[]>([]);
   const [liveMapPoints, setLiveMapPoints] = useState<LiveMapPoint[]>([]);
   const [cancelledFailedOrders, setCancelledFailedOrders] = useState<AdminOrderRow[]>([]);
+  const [ruleViolations, setRuleViolations] = useState<RuleViolationItem[]>([]);
+  const [quickSearchIndex, setQuickSearchIndex] = useState<QuickSearchEntry[]>([]);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfigRow | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [toast, setToast] = useState<{ msg: string; type: "ok" | "err" } | null>(null);
 
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("mekisan_admin_theme");
+      if (saved === "dark") {
+        setDarkMode(true);
+        document.documentElement.classList.add("dark");
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const toggleDarkMode = () => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      try {
+        document.documentElement.classList.toggle("dark", next);
+        localStorage.setItem("mekisan_admin_theme", next ? "dark" : "light");
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  };
+
   const notify = (msg: string, type: "ok" | "err" = "ok") => {
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 4500);
+    setTimeout(() => setToast(null), 5000);
   };
 
   const loadOverview = async () => {
@@ -97,6 +135,8 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         peakHours?: PeakHourBucket[];
         liveMapPoints?: LiveMapPoint[];
         cancelledFailedOrders?: AdminOrderRow[];
+        ruleViolations?: RuleViolationItem[];
+        quickSearchIndex?: QuickSearchEntry[];
         platformConfig?: PlatformConfigRow | null;
         error?: string;
       };
@@ -105,6 +145,8 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
       setPeakHours(json.peakHours ?? []);
       setLiveMapPoints(json.liveMapPoints ?? []);
       setCancelledFailedOrders(json.cancelledFailedOrders ?? []);
+      setRuleViolations(json.ruleViolations ?? []);
+      setQuickSearchIndex(json.quickSearchIndex ?? []);
       setPlatformConfig(json.platformConfig ?? null);
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to load overview", "err");
@@ -118,6 +160,34 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleIssueViolationStrike = async (v: RuleViolationItem) => {
+    const nextStrike = Math.min(3, v.strikeCount + 1);
+    const reason = window.prompt(
+      `Issue Strike ${nextStrike}/3 to ${v.name} (${v.userType.toUpperCase()}):\nRule: ${v.ruleCode}`,
+      v.description
+    );
+    if (!reason) return;
+    try {
+      const res = await fetch("/api/admin/strikes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetType: v.userType,
+          targetId: v.entityId,
+          userId: v.userId,
+          reason,
+          action: "issue_strike",
+        }),
+      });
+      const json = (await res.json()) as { label?: string; error?: string };
+      if (!res.ok) throw new Error(json.error || "Strike failed");
+      notify(json.label || "Fraud strike applied!");
+      await loadOverview();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Strike failed", "err");
+    }
+  };
+
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/login");
@@ -128,13 +198,34 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
     const target = tab as AdminSectionId;
     if (canAccessSection(adminRole, target)) {
       setActiveTab(target);
+      setNotifOpen(false);
     } else {
       notify(`Role '${ROLE_LABELS[adminRole]}' does not have access to ${tab}.`, "err");
     }
   };
 
+  const trimmedQuery = globalQuery.trim().toLowerCase();
+  const searchMatches = trimmedQuery
+    ? [
+        ...visibleNav
+          .filter((n) => n.label.toLowerCase().includes(trimmedQuery))
+          .map((n) => ({
+            tab: n.id as QuickSearchEntry["tab"],
+            type: "Section",
+            title: n.label,
+            sub: "Navigate to Admin Module",
+            query: n.label,
+          })),
+        ...quickSearchIndex.filter(
+          (item) =>
+            item.title.toLowerCase().includes(trimmedQuery) ||
+            item.sub.toLowerCase().includes(trimmedQuery)
+        ),
+      ].slice(0, 8)
+    : [];
+
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-[#F4F7F3]">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[#F4F7F3] dark:bg-[#09130D]">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-[#0F2919] text-white p-4 justify-between shrink-0">
         <div className="space-y-5">
@@ -159,14 +250,21 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
                     active
                       ? "bg-[#1B5E20] text-[#FDD835] shadow-sm"
                       : "text-emerald-100/80 hover:bg-white/10 hover:text-white"
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.id === "rbac" && ruleViolations.length > 0 && (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white">
+                      {ruleViolations.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -202,13 +300,35 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
             <span className="text-[10px] text-[#8BC34A] font-bold">Admin Panel</span>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen((v) => !v)}
-          className="rounded-lg p-1.5 bg-white/10"
-        >
-          {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleDarkMode}
+            aria-label="Toggle Dark Mode"
+            className="rounded-lg p-1.5 bg-white/10"
+          >
+            {darkMode ? <Sun className="h-4 w-4 text-[#FDD835]" /> : <Moon className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setNotifOpen((v) => !v)}
+            className="relative rounded-lg p-1.5 bg-white/10"
+          >
+            <Bell className="h-4 w-4" />
+            {ruleViolations.length > 0 && (
+              <span className="absolute -top-1 -right-1 rounded-full bg-rose-600 px-1 text-[9px] font-black">
+                {ruleViolations.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="rounded-lg p-1.5 bg-white/10"
+          >
+            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </div>
       </header>
 
       {mobileMenuOpen && (
@@ -244,7 +364,147 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
       )}
 
       {/* Main Content */}
-      <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-4">
+      <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-7xl w-full mx-auto space-y-4">
+        {/* Global Top Bar: Search Bar + Notification Bell + Dark Mode Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
+          <div className="relative flex-1 min-w-[220px] max-w-xl">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+              placeholder="Global Search: Orders (ORD-...), Sellers, Riders, Buyers or Sections..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-8 py-2 text-xs font-semibold focus:border-[#1B5E20] focus:outline-none"
+            />
+            {globalQuery && (
+              <button
+                type="button"
+                onClick={() => setGlobalQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {searchMatches.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-2xl border border-slate-200 bg-white shadow-xl p-2 space-y-1 max-h-72 overflow-y-auto">
+                {searchMatches.map((m, idx) => (
+                  <button
+                    key={`${m.type}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      navigateTab(m.tab);
+                      setGlobalQuery("");
+                    }}
+                    className="w-full flex items-center justify-between rounded-xl px-3 py-2 text-left text-xs hover:bg-emerald-50"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-black text-slate-900 block truncate">{m.title}</span>
+                      <span className="text-[11px] text-slate-500 block truncate">{m.sub}</span>
+                    </div>
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-900 shrink-0 ml-2">
+                      {m.type}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 relative">
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-700 hover:bg-slate-100"
+            >
+              {darkMode ? (
+                <>
+                  <Sun className="h-4 w-4 text-amber-500" />
+                  <span className="hidden sm:inline">Light</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-4 w-4 text-slate-700" />
+                  <span className="hidden sm:inline">Dark Mode</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNotifOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-black ${
+                ruleViolations.length > 0
+                  ? "border-rose-300 bg-rose-50 text-rose-800"
+                  : "border-slate-200 bg-slate-50 text-slate-700"
+              }`}
+            >
+              <Bell className="h-4 w-4" />
+              <span>Alerts ({ruleViolations.length})</span>
+            </button>
+
+            {notifOpen && (
+              <div className="absolute right-0 top-full mt-2 z-50 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl space-y-2.5 max-h-96 overflow-y-auto">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                    <ShieldAlert className="h-4 w-4 text-rose-600" />
+                    Rule Violation Notifications ({ruleViolations.length})
+                  </span>
+                  <button type="button" onClick={() => setNotifOpen(false)}>
+                    <X className="h-4 w-4 text-slate-400" />
+                  </button>
+                </div>
+                {ruleViolations.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center font-semibold">
+                    No active rule violations detected.
+                  </p>
+                ) : (
+                  ruleViolations.map((v) => (
+                    <div
+                      key={v.id}
+                      className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-rose-900">
+                          [{v.userType.toUpperCase()}] {v.name}
+                        </span>
+                        <span className="rounded bg-rose-200 px-1.5 py-0.5 text-[9px] font-black text-rose-900">
+                          {v.ruleCode}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-700">{v.description}</p>
+                      <div className="flex gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleIssueViolationStrike(v)}
+                          className="rounded-lg bg-rose-600 px-2.5 py-1 text-[10px] font-black text-white"
+                        >
+                          Issue Strike ({Math.min(3, v.strikeCount + 1)}/3)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigateTab(
+                              v.userType === "partner"
+                                ? "riders"
+                                : v.userType === "seller"
+                                ? "vendors"
+                                : "customers"
+                            )
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700"
+                        >
+                          Inspect Profile
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
         {toast && (
           <div
             className={`rounded-xl px-4 py-2.5 text-xs font-black shadow-sm border ${
@@ -263,9 +523,11 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
             peakHours={peakHours}
             liveMapPoints={liveMapPoints}
             cancelledFailedOrders={cancelledFailedOrders}
+            ruleViolations={ruleViolations}
             platformConfig={platformConfig}
             loading={loadingOverview}
             onNavigateTab={navigateTab}
+            onIssueViolationStrike={handleIssueViolationStrike}
             onRefresh={() => void loadOverview()}
           />
         )}
