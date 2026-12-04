@@ -1,4 +1,7 @@
 export interface OverviewKpis {
+  todayOrders: number;
+  todayRevenue: number;
+  activeUsers: number;
   totalOrders: number;
   activeOrders: number;
   flaggedOrders: number;
@@ -18,6 +21,21 @@ export interface OverviewKpis {
   pendingSellerPayouts: number;
   pendingPartnerPayouts: number;
   razorpayCapturedCount: number;
+}
+
+export interface PeakHourBucket {
+  hour: number;
+  label: string;
+  orders: number;
+  revenue: number;
+}
+
+export interface LiveMapPoint {
+  kind: "shop" | "rider" | "order";
+  label: string;
+  lat: number;
+  lng: number;
+  active: boolean;
 }
 
 export interface PlatformConfigRow {
@@ -44,9 +62,15 @@ export interface AgroShopRow {
   taluka?: string;
   district: string;
   license_no: string;
+  fssai_no?: string | null;
   gst_number?: string | null;
   verified: boolean;
   allow_self_delivery?: boolean;
+  is_open?: boolean;
+  open_time?: string | null;
+  close_time?: string | null;
+  commission_percentage?: number | null;
+  delivery_radius_km?: number | null;
   seller_rejection_count?: number;
   created_at: string;
 }
@@ -66,6 +90,25 @@ export interface ProviderRow {
   created_at: string;
 }
 
+export interface ShopProductRow {
+  id: string;
+  shop_id: string;
+  price: number;
+  in_stock: boolean;
+  updated_at: string;
+  agro_shops?: { shop_name?: string } | null;
+  products?: { name?: string; technical_name?: string; pack_size?: string; type?: string } | null;
+}
+
+export interface ShopReviewRow {
+  id: string;
+  shop_id: string;
+  rating: number;
+  comment?: string | null;
+  created_at: string;
+  agro_shops?: { shop_name?: string } | null;
+}
+
 export interface DeliveryPartnerRow {
   id: string;
   full_name: string;
@@ -75,6 +118,9 @@ export interface DeliveryPartnerRow {
   vehicle_number: string;
   village: string;
   district: string;
+  lat?: number | null;
+  lng?: number | null;
+  gps_updated_at?: string | null;
   is_online: boolean;
   verified: boolean;
   kyc_status?: string | null;
@@ -88,6 +134,7 @@ export interface DeliveryPartnerRow {
   cancel_count?: number;
   penalty_warnings?: number;
   completed_deliveries?: number;
+  declined_offers?: number;
   rating_score?: number;
   bank_account_holder?: string | null;
   bank_name?: string | null;
@@ -100,11 +147,13 @@ export interface DeliveryPartnerRow {
 export interface AdminOrderRow {
   id: string;
   order_code: string;
+  shop_id: string;
   farmer_name: string;
   mobile: string;
   village: string;
   total_amount: number;
   delivery_mode: string;
+  delivery_partner_id?: string | null;
   status: string;
   order_status?: string | null;
   payment_method?: string | null;
@@ -118,6 +167,7 @@ export interface AdminOrderRow {
   payout_hold?: boolean;
   created_at: string;
   agro_shops?: { shop_name?: string; village?: string; district?: string } | null;
+  delivery_partners?: { id?: string; full_name?: string; phone?: string } | null;
 }
 
 export interface AdminBookingRow {

@@ -3,7 +3,7 @@ import { authorizeAdminApi } from "@/lib/adminAuth";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
-  const auth = await authorizeAdminApi(req);
+  const auth = await authorizeAdminApi(req, "finance");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {
@@ -46,7 +46,7 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const auth = await authorizeAdminApi(req);
+  const auth = await authorizeAdminApi(req, "finance");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {

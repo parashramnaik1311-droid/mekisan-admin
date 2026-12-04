@@ -2,6 +2,7 @@ import "server-only";
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { canAccessSection, type AdminSectionId } from "./rbac";
 import {
   ADMIN_COOKIE_NAME,
   isAllowedAdminEmail,
@@ -31,7 +32,10 @@ export async function getAdminSession(): Promise<AdminSessionPayload | null> {
   const token = cookieStore.get(ADMIN_COOKIE_NAME)?.value;
   const session = await verifyAdminToken(token);
   if (!session) return null;
-  if (!isEmailAllowedAdmin(session.email)) return null;
+  // Super admins from env whitelist OR staff roles verified at sign-in
+  if (session.authMode === "passcode" && !isEmailAllowedAdmin(session.email)) {
+    return null;
+  }
   return session;
 }
 
@@ -43,7 +47,6 @@ export function isSameOriginRequest(req: Request): boolean {
   const origin = req.headers.get("origin");
   const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
   if (!origin || !host) {
-    // Allow non-browser server-to-server only when origin header absent and same host context
     return !origin;
   }
   try {
@@ -55,7 +58,8 @@ export function isSameOriginRequest(req: Request): boolean {
 }
 
 export async function authorizeAdminApi(
-  req?: Request
+  req?: Request,
+  requiredSection?: AdminSectionId
 ): Promise<{ session: AdminSessionPayload } | { errorResponse: NextResponse }> {
   if (req && !isSameOriginRequest(req)) {
     return {
@@ -71,6 +75,16 @@ export async function authorizeAdminApi(
       errorResponse: NextResponse.json(
         { error: "Unauthorized: Valid Me-Kisan OS Admin session required." },
         { status: 401 }
+      ),
+    };
+  }
+  if (requiredSection && !canAccessSection(session.role, requiredSection)) {
+    return {
+      errorResponse: NextResponse.json(
+        {
+          error: `Forbidden: Your role (${session.role}) does not have access to '${requiredSection}'.`,
+        },
+        { status: 403 }
       ),
     };
   }

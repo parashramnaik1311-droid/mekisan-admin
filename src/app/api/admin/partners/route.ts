@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
+import { logAdminAudit } from "@/lib/auditLog";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
-  const auth = await authorizeAdminApi(req);
+  const auth = await authorizeAdminApi(req, "riders");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {
     const sb = getSupabaseAdmin();
-    const [partnersRes, penaltiesRes] = await Promise.all([
+    const [partnersRes, penaltiesRes, unassignedRes] = await Promise.all([
       sb
         .from("delivery_partners")
         .select("*")
@@ -18,11 +19,20 @@ export async function GET(req: Request) {
         .select("*")
         .order("created_at", { ascending: false })
         .limit(100),
+      sb
+        .from("orders")
+        .select("id, order_code, farmer_name, village, total_amount, status, agro_shops(shop_name)")
+        .eq("delivery_mode", "delivery")
+        .is("delivery_partner_id", null)
+        .in("status", ["pending", "accepted"])
+        .order("created_at", { ascending: false })
+        .limit(50),
     ]);
     if (partnersRes.error) throw partnersRes.error;
     return NextResponse.json({
       partners: partnersRes.data ?? [],
       penalties: penaltiesRes.data ?? [],
+      unassignedOrders: unassignedRes.data ?? [],
     });
   } catch (err) {
     return NextResponse.json(
@@ -33,16 +43,28 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const auth = await authorizeAdminApi(req);
+  const auth = await authorizeAdminApi(req, "riders");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {
     const body = (await req.json()) as {
       partnerId: string;
-      action: "approve_kyc" | "reject_kyc" | "update_cod_limit" | "reset_device" | "issue_penalty";
+      action:
+        | "approve_kyc"
+        | "reject_kyc"
+        | "toggle_online"
+        | "update_cod_limit"
+        | "reset_device"
+        | "issue_penalty"
+        | "assign_order"
+        | "issue_incentive";
+      isOnline?: boolean;
       codCashLimit?: number;
       penaltyAmount?: number;
       penaltyReason?: string;
+      orderId?: string;
+      incentiveAmount?: number;
+      incentiveNote?: string;
     };
 
     if (!body.partnerId || !body.action) {
@@ -59,6 +81,14 @@ export async function PATCH(req: Request) {
         .select("*")
         .single();
       if (error) throw error;
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "RIDER_KYC_APPROVED",
+        entityType: "delivery_partners",
+        entityId: body.partnerId,
+        req,
+      });
       return NextResponse.json({ partner: data });
     }
 
@@ -66,6 +96,25 @@ export async function PATCH(req: Request) {
       const { data, error } = await sb
         .from("delivery_partners")
         .update({ kyc_status: "rejected", verified: false, is_online: false })
+        .eq("id", body.partnerId)
+        .select("*")
+        .single();
+      if (error) throw error;
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "RIDER_KYC_REJECTED",
+        entityType: "delivery_partners",
+        entityId: body.partnerId,
+        req,
+      });
+      return NextResponse.json({ partner: data });
+    }
+
+    if (body.action === "toggle_online") {
+      const { data, error } = await sb
+        .from("delivery_partners")
+        .update({ is_online: Boolean(body.isOnline) })
         .eq("id", body.partnerId)
         .select("*")
         .single();
@@ -100,6 +149,67 @@ export async function PATCH(req: Request) {
         .single();
       if (error) throw error;
       return NextResponse.json({ partner: data });
+    }
+
+    if (body.action === "assign_order") {
+      if (!body.orderId) {
+        return NextResponse.json({ error: "orderId is required." }, { status: 400 });
+      }
+      const { error: ordErr } = await sb
+        .from("orders")
+        .update({
+          delivery_partner_id: body.partnerId,
+          order_status: "accepted",
+          status: "accepted",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", body.orderId);
+      if (ordErr) throw ordErr;
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "RIDER_ASSIGNED_TO_ORDER",
+        entityType: "orders",
+        entityId: body.orderId,
+        details: { partnerId: body.partnerId },
+        req,
+      });
+      return NextResponse.json({ assignedOrderId: body.orderId });
+    }
+
+    if (body.action === "issue_incentive") {
+      const amount = Math.max(10, Number(body.incentiveAmount || 0));
+      const { data: partner } = await sb
+        .from("delivery_partners")
+        .select("full_name, bank_account_holder, bank_account_number, bank_ifsc, bank_name, upi_id")
+        .eq("id", body.partnerId)
+        .single();
+      if (!partner) {
+        return NextResponse.json({ error: "Partner not found." }, { status: 404 });
+      }
+      const { error: wdErr } = await sb.from("partner_withdrawals").insert({
+        partner_id: body.partnerId,
+        amount,
+        bank_account_holder: partner.bank_account_holder || partner.full_name,
+        bank_account_number: partner.bank_account_number || "INCENTIVE-WALLET",
+        bank_ifsc: partner.bank_ifsc || "ADMINBONUS",
+        bank_name: partner.bank_name || "Me-Kisan OS Incentive",
+        upi_id: partner.upi_id || null,
+        status: "transferred",
+        reference_id: `INC-${Date.now().toString().slice(-8)}`,
+        payout_mode: body.incentiveNote || "Admin Incentive Bonus",
+      });
+      if (wdErr) throw wdErr;
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "RIDER_INCENTIVE_ISSUED",
+        entityType: "delivery_partners",
+        entityId: body.partnerId,
+        details: { amount, note: body.incentiveNote },
+        req,
+      });
+      return NextResponse.json({ incentiveIssued: amount });
     }
 
     if (body.action === "issue_penalty") {

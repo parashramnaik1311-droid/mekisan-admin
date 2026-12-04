@@ -5,6 +5,8 @@ import {
   isSameOriginRequest,
   verifyMasterPasscode,
 } from "@/lib/adminAuth";
+import { logAdminAudit } from "@/lib/auditLog";
+import { isValidAdminRole, type AdminRole } from "@/lib/rbac";
 import {
   clearLoginAttempts,
   checkLoginRateLimit,
@@ -15,7 +17,7 @@ import {
   ADMIN_SESSION_TTL_SECONDS,
   signAdminToken,
 } from "@/lib/sessionToken";
-import { createSupabaseAuthClient } from "@/lib/supabaseAdmin";
+import { createSupabaseAuthClient, getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 function getClientIp(req: Request): string {
   const fwd = req.headers.get("x-forwarded-for");
@@ -49,31 +51,49 @@ export async function POST(req: Request) {
   try {
     const body = (await req.json()) as {
       email?: string;
+      password?: string;
       secret?: string;
-      mode?: "passcode" | "supabase";
     };
     const email = (body.email || "").trim().toLowerCase();
-    const secret = body.secret || "";
-    const mode = body.mode === "supabase" ? "supabase" : "passcode";
+    const secret = body.password ?? body.secret ?? "";
 
     if (!email || !secret) {
       return NextResponse.json(
-        { error: "Admin email and password/passcode are required." },
+        { error: "Email and password are required." },
         { status: 400 }
       );
     }
 
-    if (getAllowedAdminEmails().length === 0) {
+    const envAllowed = getAllowedAdminEmails();
+    const isEnvWhitelisted = isEmailAllowedAdmin(email);
+
+    // Also look up staff RBAC role if configured in admin_staff_roles
+    let staffRole: AdminRole | null = null;
+    try {
+      const sbAdmin = getSupabaseAdmin();
+      const { data: staff } = await sbAdmin
+        .from("admin_staff_roles")
+        .select("role, is_active")
+        .eq("email", email)
+        .maybeSingle();
+      if (staff?.is_active && isValidAdminRole(staff.role)) {
+        staffRole = staff.role;
+      }
+    } catch {
+      // Migration 018 optional before SQL push
+    }
+
+    if (envAllowed.length === 0 && !staffRole) {
       return NextResponse.json(
         {
           error:
-            "Server configuration error: ADMIN_ALLOWED_EMAILS is missing in Vercel/Netlify environment variables. Add it and Redeploy.",
+            "Server configuration error: ADMIN_ALLOWED_EMAILS is missing in deployment environment variables. Add it and Redeploy.",
         },
         { status: 500 }
       );
     }
 
-    if (!isEmailAllowedAdmin(email)) {
+    if (!isEnvWhitelisted && !staffRole) {
       recordFailedLogin(ip);
       return NextResponse.json(
         { error: "Access denied: This email is not in ADMIN_ALLOWED_EMAILS." },
@@ -81,21 +101,12 @@ export async function POST(req: Request) {
       );
     }
 
-    if (mode === "passcode") {
-      const configuredPasscode = process.env.ADMIN_PASSCODE?.trim();
-      if (!configuredPasscode || configuredPasscode.length < 8) {
-        return NextResponse.json(
-          {
-            error:
-              "Server configuration error: ADMIN_PASSCODE (min 8 chars) is missing in environment variables.",
-          },
-          { status: 500 }
-        );
-      }
-      if (!verifyMasterPasscode(secret)) {
-        recordFailedLogin(ip);
-        return NextResponse.json({ error: "Invalid Admin Passcode." }, { status: 401 });
-      }
+    const resolvedRole: AdminRole = staffRole ?? "super_admin";
+    let authMode: "passcode" | "supabase" = "passcode";
+
+    // Unified password check: accepts Master ADMIN_PASSCODE for env-whitelisted admins OR Supabase password
+    if (isEnvWhitelisted && verifyMasterPasscode(secret)) {
+      authMode = "passcode";
     } else {
       const supabase = createSupabaseAuthClient();
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -105,22 +116,32 @@ export async function POST(req: Request) {
       if (error || !data.user) {
         recordFailedLogin(ip);
         return NextResponse.json(
-          { error: error?.message || "Invalid Supabase email or password." },
+          { error: "Invalid email or password / admin passcode." },
           { status: 401 }
         );
       }
+      authMode = "supabase";
     }
 
     clearLoginAttempts(ip);
     const token = await signAdminToken({
       email,
-      role: "super_admin",
-      authMode: mode,
+      role: resolvedRole,
+      authMode,
+    });
+
+    await logAdminAudit({
+      actorEmail: email,
+      actorRole: resolvedRole,
+      action: "ADMIN_LOGIN",
+      entityType: "auth",
+      details: { authMode },
+      req,
     });
 
     const res = NextResponse.json({
       ok: true,
-      admin: { email, role: "super_admin", authMode: mode },
+      admin: { email, role: resolvedRole, authMode },
     });
     res.cookies.set(ADMIN_COOKIE_NAME, token, {
       httpOnly: true,

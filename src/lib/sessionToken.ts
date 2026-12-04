@@ -1,9 +1,11 @@
+import { isValidAdminRole, type AdminRole } from "./rbac";
+
 export const ADMIN_COOKIE_NAME = "mekisan_admin_session";
 export const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
 
 export interface AdminSessionPayload {
   email: string;
-  role: "super_admin";
+  role: AdminRole;
   authMode: "supabase" | "passcode";
   iat: number;
   exp: number;
@@ -18,7 +20,8 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function fromBase64Url(input: string): Uint8Array {
-  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -55,7 +58,9 @@ function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-export async function signAdminToken(payload: Omit<AdminSessionPayload, "iat" | "exp">): Promise<string> {
+export async function signAdminToken(
+  payload: Omit<AdminSessionPayload, "iat" | "exp">
+): Promise<string> {
   const secret = getSigningSecret();
   if (!secret) {
     throw new Error("ADMIN_SESSION_SECRET (min 32 chars) is not configured.");
@@ -73,7 +78,9 @@ export async function signAdminToken(payload: Omit<AdminSessionPayload, "iat" | 
   return `${bodyB64}.${sigB64}`;
 }
 
-export async function verifyAdminToken(token: string | undefined | null): Promise<AdminSessionPayload | null> {
+export async function verifyAdminToken(
+  token: string | undefined | null
+): Promise<AdminSessionPayload | null> {
   if (!token || !token.includes(".")) return null;
   const secret = getSigningSecret();
   if (!secret) return null;
@@ -91,9 +98,11 @@ export async function verifyAdminToken(token: string | undefined | null): Promis
       return null;
     }
 
-    const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(bodyB64))) as AdminSessionPayload;
+    const parsed = JSON.parse(
+      new TextDecoder().decode(fromBase64Url(bodyB64))
+    ) as AdminSessionPayload;
     const now = Math.floor(Date.now() / 1000);
-    if (!parsed?.email || parsed.role !== "super_admin" || !parsed.exp || parsed.exp <= now) {
+    if (!parsed?.email || !isValidAdminRole(parsed.role) || !parsed.exp || parsed.exp <= now) {
       return null;
     }
     return parsed;

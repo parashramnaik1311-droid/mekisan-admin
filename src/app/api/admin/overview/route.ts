@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
-export async function GET() {
-  const auth = await authorizeAdminApi();
+export async function GET(req: Request) {
+  const auth = await authorizeAdminApi(req, "dashboard");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {
@@ -20,10 +20,13 @@ export async function GET() {
       partnerWdRes,
       rzpRes,
       configRes,
+      profilesRes,
     ] = await Promise.all([
       sb
         .from("orders")
-        .select("id, total_amount, payment_collected, status, order_status, fraud_flagged, payout_hold, created_at")
+        .select(
+          "id, order_code, farmer_name, farmer_user_id, total_amount, payment_collected, status, order_status, fraud_flagged, payout_hold, buyer_lat, buyer_lng, created_at, agro_shops(shop_name)"
+        )
         .order("created_at", { ascending: false })
         .limit(500),
       sb
@@ -31,11 +34,11 @@ export async function GET() {
         .select("id, estimated_amount, status, created_at")
         .order("created_at", { ascending: false })
         .limit(300),
-      sb.from("agro_shops").select("id, verified"),
+      sb.from("agro_shops").select("id, shop_name, lat, lng, verified"),
       sb.from("providers").select("id, verified, available"),
       sb
         .from("delivery_partners")
-        .select("id, kyc_status, is_online, pending_cod_cash"),
+        .select("id, full_name, lat, lng, kyc_status, is_online, pending_cod_cash"),
       sb.from("order_refund_requests").select("id, status, refund_amount"),
       sb.from("admin_fraud_alerts").select("id, status, severity"),
       sb.from("seller_withdrawals").select("id, amount, status"),
@@ -46,6 +49,7 @@ export async function GET() {
         .order("created_at", { ascending: false })
         .limit(300),
       sb.from("platform_config").select("*").eq("config_key", "default").maybeSingle(),
+      sb.from("user_security_profiles").select("user_id"),
     ]);
 
     const orders = ordersRes.data ?? [];
@@ -58,6 +62,13 @@ export async function GET() {
     const sellerWd = sellerWdRes.data ?? [];
     const partnerWd = partnerWdRes.data ?? [];
     const rzpTx = rzpRes.data ?? [];
+    const profiles = profilesRes.data ?? [];
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayOrders = orders.filter((o) => (o.created_at || "").slice(0, 10) === todayStr);
+    const todayRevenue = todayOrders
+      .filter((o) => o.status !== "cancelled" && o.status !== "rejected")
+      .reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
 
     const totalGmv = orders
       .filter((o) => o.status !== "cancelled" && o.status !== "rejected")
@@ -72,9 +83,85 @@ export async function GET() {
       0
     );
 
+    const uniqueBuyerSet = new Set<string>();
+    for (const p of profiles) {
+      if (p.user_id) uniqueBuyerSet.add(p.user_id);
+    }
+    for (const o of orders) {
+      if (o.farmer_user_id) uniqueBuyerSet.add(o.farmer_user_id);
+    }
+
+    // 24-hour peak hours distribution
+    const hourBuckets = Array.from({ length: 24 }, (_, h) => ({
+      hour: h,
+      label: `${String(h).padStart(2, "0")}:00`,
+      orders: 0,
+      revenue: 0,
+    }));
+    for (const o of orders) {
+      if (!o.created_at) continue;
+      const hr = new Date(o.created_at).getHours();
+      if (hr >= 0 && hr < 24) {
+        hourBuckets[hr].orders += 1;
+        if (o.status !== "cancelled" && o.status !== "rejected") {
+          hourBuckets[hr].revenue += Number(o.total_amount || 0);
+        }
+      }
+    }
+
+    const cancelledFailedOrders = orders
+      .filter(
+        (o) =>
+          o.status === "cancelled" ||
+          o.status === "rejected" ||
+          Boolean(o.fraud_flagged)
+      )
+      .slice(0, 10);
+
+    const liveMapPoints = [
+      ...shops
+        .filter((s) => typeof s.lat === "number" && typeof s.lng === "number")
+        .slice(0, 30)
+        .map((s) => ({
+          kind: "shop" as const,
+          label: s.shop_name,
+          lat: s.lat as number,
+          lng: s.lng as number,
+          active: s.verified,
+        })),
+      ...partners
+        .filter((p) => typeof p.lat === "number" && typeof p.lng === "number")
+        .slice(0, 30)
+        .map((p) => ({
+          kind: "rider" as const,
+          label: p.full_name,
+          lat: p.lat as number,
+          lng: p.lng as number,
+          active: p.is_online,
+        })),
+      ...orders
+        .filter(
+          (o) =>
+            !["delivered", "cancelled", "rejected"].includes(o.status) &&
+            typeof o.buyer_lat === "number" &&
+            typeof o.buyer_lng === "number"
+        )
+        .slice(0, 20)
+        .map((o) => ({
+          kind: "order" as const,
+          label: `${o.order_code} (₹${o.total_amount})`,
+          lat: o.buyer_lat as number,
+          lng: o.buyer_lng as number,
+          active: true,
+        })),
+    ];
+
     return NextResponse.json({
       admin: auth.session,
       kpis: {
+        todayOrders: todayOrders.length,
+        todayRevenue,
+        activeUsers: uniqueBuyerSet.size,
         totalOrders: orders.length,
         activeOrders: orders.filter(
           (o) => !["delivered", "cancelled", "rejected"].includes(o.status)
@@ -95,12 +182,19 @@ export async function GET() {
         pendingCodTotal,
         pendingRefunds: refunds.filter((r) => r.status === "pending").length,
         openFraudAlerts: alerts.filter((a) => a.status === "open").length,
-        pendingSellerPayouts: sellerWd.filter((w) => w.status === "pending" || w.status === "processing").length,
-        pendingPartnerPayouts: partnerWd.filter((w) => w.status === "pending" || w.status === "processing").length,
+        pendingSellerPayouts: sellerWd.filter(
+          (w) => w.status === "pending" || w.status === "processing"
+        ).length,
+        pendingPartnerPayouts: partnerWd.filter(
+          (w) => w.status === "pending" || w.status === "processing"
+        ).length,
         razorpayCapturedCount: rzpTx.filter(
           (r) => r.status === "paid" || r.status === "verified"
         ).length,
       },
+      peakHours: hourBuckets,
+      liveMapPoints,
+      cancelledFailedOrders,
       platformConfig: configRes.data ?? null,
     });
   } catch (err) {

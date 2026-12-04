@@ -10,5 +10,11 @@ export default async function AdminHomePage() {
     redirect("/login");
   }
 
-  return <AdminShell adminEmail={session.email} authMode={session.authMode} />;
+  return (
+    <AdminShell
+      adminEmail={session.email}
+      adminRole={session.role}
+      authMode={session.authMode}
+    />
+  );
 }

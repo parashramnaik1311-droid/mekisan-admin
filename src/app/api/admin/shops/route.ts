@@ -1,16 +1,32 @@
 import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
+import { isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
-  const auth = await authorizeAdminApi(req);
+  const auth = await authorizeAdminApi(req, "vendors");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {
     const sb = getSupabaseAdmin();
-    const [shopsRes, providersRes] = await Promise.all([
+    const [shopsRes, providersRes, menuRes, reviewsRes, settlementsRes] = await Promise.all([
       sb.from("agro_shops").select("*").order("created_at", { ascending: false }),
       sb.from("providers").select("*").order("created_at", { ascending: false }),
+      sb
+        .from("shop_products")
+        .select("*, agro_shops(shop_name), products(name, technical_name, pack_size, type)")
+        .order("updated_at", { ascending: false })
+        .limit(200),
+      sb
+        .from("shop_reviews")
+        .select("*, agro_shops(shop_name)")
+        .order("created_at", { ascending: false })
+        .limit(100),
+      sb
+        .from("seller_settlements")
+        .select("*, agro_shops(shop_name)")
+        .order("created_at", { ascending: false })
+        .limit(120),
     ]);
 
     if (shopsRes.error) throw shopsRes.error;
@@ -19,58 +35,122 @@ export async function GET(req: Request) {
     return NextResponse.json({
       shops: shopsRes.data ?? [],
       providers: providersRes.data ?? [],
+      shopProducts: menuRes.data ?? [],
+      shopReviews: reviewsRes.data ?? [],
+      sellerSettlements: settlementsRes.data ?? [],
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to load shops & providers" },
+      { error: err instanceof Error ? err.message : "Failed to load vendors" },
       { status: 500 }
     );
   }
 }
 
 export async function PATCH(req: Request) {
-  const auth = await authorizeAdminApi(req);
+  const auth = await authorizeAdminApi(req, "vendors");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   try {
     const body = (await req.json()) as {
-      entity: "shop" | "provider";
+      entity: "shop" | "provider" | "shop_product";
       id: string;
       verified?: boolean;
       allow_self_delivery?: boolean;
+      is_open?: boolean;
+      open_time?: string;
+      close_time?: string;
+      commission_percentage?: number | null;
+      delivery_radius_km?: number;
+      fssai_no?: string;
       available?: boolean;
+      price?: number;
+      in_stock?: boolean;
     };
 
-    if (!body.id || (body.entity !== "shop" && body.entity !== "provider")) {
-      return NextResponse.json({ error: "Invalid entity or id." }, { status: 400 });
+    if (!body.id) {
+      return NextResponse.json({ error: "Missing id." }, { status: 400 });
     }
 
     const sb = getSupabaseAdmin();
-    if (body.entity === "shop") {
-      const updates: Record<string, boolean> = {};
-      if (typeof body.verified === "boolean") updates.verified = body.verified;
-      if (typeof body.allow_self_delivery === "boolean") {
-        updates.allow_self_delivery = body.allow_self_delivery;
-      }
-      if (Object.keys(updates).length === 0) {
-        return NextResponse.json({ error: "No valid shop fields provided." }, { status: 400 });
-      }
+
+    if (body.entity === "shop_product") {
+      const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (body.price !== undefined) updates.price = Math.max(1, Number(body.price));
+      if (typeof body.in_stock === "boolean") updates.in_stock = body.in_stock;
       const { data, error } = await sb
-        .from("agro_shops")
+        .from("shop_products")
         .update(updates)
+        .eq("id", body.id)
+        .select("*, agro_shops(shop_name), products(name, technical_name, pack_size, type)")
+        .single();
+      if (error) throw error;
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "VENDOR_PRODUCT_UPDATED",
+        entityType: "shop_products",
+        entityId: body.id,
+        details: updates,
+        req,
+      });
+      return NextResponse.json({ shopProduct: data });
+    }
+
+    if (body.entity === "shop") {
+      const baseUpdates: Record<string, unknown> = {};
+      if (typeof body.verified === "boolean") baseUpdates.verified = body.verified;
+      if (typeof body.allow_self_delivery === "boolean") {
+        baseUpdates.allow_self_delivery = body.allow_self_delivery;
+      }
+
+      const extendedUpdates: Record<string, unknown> = { ...baseUpdates };
+      if (typeof body.is_open === "boolean") extendedUpdates.is_open = body.is_open;
+      if (body.open_time !== undefined) extendedUpdates.open_time = body.open_time;
+      if (body.close_time !== undefined) extendedUpdates.close_time = body.close_time;
+      if (body.commission_percentage !== undefined) {
+        extendedUpdates.commission_percentage = body.commission_percentage;
+      }
+      if (body.delivery_radius_km !== undefined) {
+        extendedUpdates.delivery_radius_km = Number(body.delivery_radius_km);
+      }
+      if (body.fssai_no !== undefined) extendedUpdates.fssai_no = body.fssai_no;
+
+      let { data, error } = await sb
+        .from("agro_shops")
+        .update(extendedUpdates)
         .eq("id", body.id)
         .select("*")
         .single();
+
+      // Fallback cleanly to base columns if 018 migration not yet applied
+      if (error && isMissingTableOrColumnError(error) && Object.keys(baseUpdates).length > 0) {
+        const retry = await sb
+          .from("agro_shops")
+          .update(baseUpdates)
+          .eq("id", body.id)
+          .select("*")
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+
       if (error) throw error;
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "VENDOR_UPDATED",
+        entityType: "agro_shops",
+        entityId: body.id,
+        details: extendedUpdates,
+        req,
+      });
       return NextResponse.json({ shop: data });
     }
 
     const updates: Record<string, boolean> = {};
     if (typeof body.verified === "boolean") updates.verified = body.verified;
     if (typeof body.available === "boolean") updates.available = body.available;
-    if (Object.keys(updates).length === 0) {
-      return NextResponse.json({ error: "No valid provider fields provided." }, { status: 400 });
-    }
     const { data, error } = await sb
       .from("providers")
       .update(updates)
@@ -82,6 +162,36 @@ export async function PATCH(req: Request) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Update failed" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(req: Request) {
+  const auth = await authorizeAdminApi(req, "vendors");
+  if ("errorResponse" in auth) return auth.errorResponse;
+
+  try {
+    const url = new URL(req.url);
+    const reviewId = url.searchParams.get("reviewId");
+    if (!reviewId) {
+      return NextResponse.json({ error: "reviewId required" }, { status: 400 });
+    }
+    const sb = getSupabaseAdmin();
+    const { error } = await sb.from("shop_reviews").delete().eq("id", reviewId);
+    if (error) throw error;
+    await logAdminAudit({
+      actorEmail: auth.session.email,
+      actorRole: auth.session.role,
+      action: "REVIEW_DELETED",
+      entityType: "shop_reviews",
+      entityId: reviewId,
+      req,
+    });
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Delete failed" },
       { status: 500 }
     );
   }

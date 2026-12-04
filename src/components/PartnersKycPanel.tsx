@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   BadgeCheck,
   ExternalLink,
+  Gift,
+  MapPin,
   Search,
   ShieldX,
   Smartphone,
@@ -18,11 +20,15 @@ interface PartnersKycPanelProps {
 
 export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
   const [partners, setPartners] = useState<DeliveryPartnerRow[]>([]);
+  const [unassignedOrders, setUnassignedOrders] = useState<
+    Array<{ id: string; order_code: string; farmer_name: string; village: string; total_amount: number }>
+  >([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "pending" | "verified" | "rejected">("all");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [limitDraft, setLimitDraft] = useState<Record<string, string>>({});
+  const [assignDraft, setAssignDraft] = useState<Record<string, string>>({});
 
   const loadPartners = async () => {
     setLoading(true);
@@ -30,10 +36,18 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
       const res = await fetch("/api/admin/partners");
       const json = (await res.json()) as {
         partners?: DeliveryPartnerRow[];
+        unassignedOrders?: Array<{
+          id: string;
+          order_code: string;
+          farmer_name: string;
+          village: string;
+          total_amount: number;
+        }>;
         error?: string;
       };
       if (!res.ok) throw new Error(json.error || "Failed to load partners");
       setPartners(json.partners ?? []);
+      setUnassignedOrders(json.unassignedOrders ?? []);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Load failed", "err");
     } finally {
@@ -48,8 +62,16 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
 
   const act = async (
     partnerId: string,
-    action: "approve_kyc" | "reject_kyc" | "update_cod_limit" | "reset_device" | "issue_penalty",
-    extra?: { codCashLimit?: number; penaltyAmount?: number; penaltyReason?: string }
+    action:
+      | "approve_kyc"
+      | "reject_kyc"
+      | "toggle_online"
+      | "update_cod_limit"
+      | "reset_device"
+      | "issue_penalty"
+      | "assign_order"
+      | "issue_incentive",
+    extra?: Record<string, unknown>
   ) => {
     setBusyId(partnerId);
     try {
@@ -59,9 +81,14 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
         body: JSON.stringify({ partnerId, action, ...extra }),
       });
       const json = (await res.json()) as { partner?: DeliveryPartnerRow; error?: string };
-      if (!res.ok || !json.partner) throw new Error(json.error || "Action failed");
-      setPartners((prev) => prev.map((p) => (p.id === partnerId ? json.partner! : p)));
-      onNotify(`Partner action '${action}' completed.`);
+      if (!res.ok) throw new Error(json.error || "Action failed");
+      if (json.partner) {
+        setPartners((prev) => prev.map((p) => (p.id === partnerId ? json.partner! : p)));
+      }
+      if (action === "assign_order") {
+        await loadPartners();
+      }
+      onNotify(`Rider action '${action}' completed.`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Action failed", "err");
     } finally {
@@ -118,7 +145,7 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
 
       {loading ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs font-bold text-slate-500">
-          Loading delivery partners...
+          Loading riders, live GPS & KYC queue...
         </div>
       ) : (
         <div className="space-y-3">
@@ -153,28 +180,44 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                       >
                         KYC: {kyc}
                       </span>
-                      {p.is_online && (
-                        <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white">
-                          ONLINE
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void act(p.id, "toggle_online", { isOnline: !p.is_online })
+                        }
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-black ${
+                          p.is_online
+                            ? "bg-emerald-600 text-white"
+                            : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {p.is_online ? "ONLINE" : "OFFLINE"}
+                      </button>
                     </div>
                     <p className="text-xs font-semibold text-slate-600 mt-0.5">
                       {p.phone} • {p.vehicle_type.toUpperCase()} ({p.vehicle_number}) • {p.village},{" "}
                       {p.district}
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Deliveries: {p.completed_deliveries ?? 0} • Cancels: {p.cancel_count ?? 0} •
-                      Warnings: {p.penalty_warnings ?? 0} • COD Cash Held:{" "}
+                      Rating: ⭐ {p.rating_score ?? 5.0} • Completed: {p.completed_deliveries ?? 0} •
+                      Declined: {p.declined_offers ?? 0} • Cancels: {p.cancel_count ?? 0} • COD Held:{" "}
                       <strong className="text-slate-900">
                         ₹{p.pending_cod_cash ?? 0} / ₹{p.cod_cash_limit ?? 2500}
                       </strong>
                     </p>
-                    {(p.bank_name || p.upi_id) && (
-                      <p className="text-[11px] text-slate-500">
-                        Payout: {p.bank_account_holder || "-"} • {p.bank_name || "-"} (
-                        {p.bank_ifsc || "-"}) • UPI: {p.upi_id || "-"}
-                      </p>
+                    {typeof p.lat === "number" && typeof p.lng === "number" && (
+                      <a
+                        href={`https://maps.google.com/?q=${p.lat},${p.lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 mt-0.5 hover:underline"
+                      >
+                        <MapPin className="h-3 w-3" />
+                        <span>
+                          Live GPS ({p.lat.toFixed(4)}, {p.lng.toFixed(4)})
+                        </span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
                     )}
                   </div>
 
@@ -201,7 +244,7 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                   </div>
                 </div>
 
-                {/* KYC Documents Row */}
+                {/* Documents Row */}
                 {docLinks.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {docLinks.map((d) => (
@@ -219,9 +262,39 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                   </div>
                 )}
 
-                {/* COD Limit & Device Lock Tools */}
+                {/* Manual Assign Order + COD Limit + Incentive Bonus + Penalty */}
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
-                  <div className="flex items-center gap-1.5">
+                  {unassignedOrders.length > 0 && (
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={assignDraft[p.id] || ""}
+                        onChange={(e) =>
+                          setAssignDraft((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold"
+                      >
+                        <option value="">Assign Ready Order...</option>
+                        {unassignedOrders.map((uo) => (
+                          <option key={uo.id} value={uo.id}>
+                            {uo.order_code} ({uo.village} • ₹{uo.total_amount})
+                          </option>
+                        ))}
+                      </select>
+                      {assignDraft[p.id] && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void act(p.id, "assign_order", { orderId: assignDraft[p.id] })
+                          }
+                          className="rounded-lg bg-[#14532D] px-2.5 py-1 text-[11px] font-black text-white"
+                        >
+                          Assign
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1">
                     <input
                       type="number"
                       min={500}
@@ -230,46 +303,62 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                       onChange={(e) =>
                         setLimitDraft((prev) => ({ ...prev, [p.id]: e.target.value }))
                       }
-                      className="w-24 rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold"
+                      className="w-20 rounded-lg border border-slate-200 px-2 py-1 text-xs font-bold"
                     />
                     <button
                       type="button"
-                      disabled={busyId === p.id}
                       onClick={() =>
                         void act(p.id, "update_cod_limit", {
                           codCashLimit: Number(limitDraft[p.id] ?? p.cod_cash_limit ?? 2500),
                         })
                       }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-extrabold text-slate-700 hover:bg-slate-100"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-extrabold text-slate-700"
                     >
-                      Set COD Limit
+                      COD Limit
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const amt = window.prompt("Incentive Bonus amount (₹):", "100");
+                      if (!amt) return;
+                      void act(p.id, "issue_incentive", {
+                        incentiveAmount: Number(amt),
+                        incentiveNote: "Admin Peak Bonus",
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-800"
+                  >
+                    <Gift className="h-3 w-3" />
+                    <span>Send Incentive</span>
+                  </button>
 
                   {p.primary_device_id && (
                     <button
                       type="button"
-                      disabled={busyId === p.id}
                       onClick={() => void act(p.id, "reset_device")}
                       className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-900"
                     >
                       <Smartphone className="h-3 w-3" />
-                      <span>Reset Device Lock</span>
+                      <span>Reset Device</span>
                     </button>
                   )}
 
                   <button
                     type="button"
-                    disabled={busyId === p.id}
                     onClick={() => {
                       const reason = window.prompt("Enter policy warning / penalty reason:");
                       if (!reason) return;
-                      void act(p.id, "issue_penalty", { penaltyAmount: 50, penaltyReason: reason });
+                      void act(p.id, "issue_penalty", {
+                        penaltyAmount: 50,
+                        penaltyReason: reason,
+                      });
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-extrabold text-rose-700"
                   >
                     <AlertTriangle className="h-3 w-3" />
-                    <span>Issue Warning</span>
+                    <span>Warning</span>
                   </button>
                 </div>
               </div>

@@ -1,0 +1,73 @@
+export type AdminRole =
+  | "super_admin"
+  | "city_manager"
+  | "support_agent"
+  | "finance"
+  | "marketing";
+
+export type AdminSectionId =
+  | "dashboard"
+  | "orders"
+  | "vendors"
+  | "riders"
+  | "customers"
+  | "marketing"
+  | "finance"
+  | "zones"
+  | "support"
+  | "analytics"
+  | "rbac"
+  | "settings";
+
+export const ALL_ADMIN_ROLES: AdminRole[] = [
+  "super_admin",
+  "city_manager",
+  "support_agent",
+  "finance",
+  "marketing",
+];
+
+export const ROLE_LABELS: Record<AdminRole, string> = {
+  super_admin: "Super Admin",
+  city_manager: "City Manager",
+  support_agent: "Support Agent",
+  finance: "Finance",
+  marketing: "Marketing",
+};
+
+export const ROLE_PERMISSIONS: Record<AdminRole, AdminSectionId[]> = {
+  super_admin: [
+    "dashboard",
+    "orders",
+    "vendors",
+    "riders",
+    "customers",
+    "marketing",
+    "finance",
+    "zones",
+    "support",
+    "analytics",
+    "rbac",
+    "settings",
+  ],
+  city_manager: [
+    "dashboard",
+    "orders",
+    "vendors",
+    "riders",
+    "zones",
+    "support",
+    "analytics",
+  ],
+  support_agent: ["dashboard", "orders", "customers", "support"],
+  finance: ["dashboard", "orders", "finance", "support", "analytics"],
+  marketing: ["dashboard", "customers", "marketing", "analytics"],
+};
+
+export function isValidAdminRole(value: unknown): value is AdminRole {
+  return typeof value === "string" && (ALL_ADMIN_ROLES as string[]).includes(value);
+}
+
+export function canAccessSection(role: AdminRole, section: AdminSectionId): boolean {
+  return (ROLE_PERMISSIONS[role] || []).includes(section);
+}
