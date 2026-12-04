@@ -1,16 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { ADMIN_COOKIE_NAME, verifyAdminToken } from "@/lib/sessionToken";
+import {
+  ADMIN_COOKIE_NAME,
+  isAllowedAdminEmail,
+  verifyAdminToken,
+} from "@/lib/sessionToken";
 
 const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/api/auth/logout"]);
-
-function isAllowedEmailEdge(email: string): boolean {
-  const raw = process.env.ADMIN_ALLOWED_EMAILS || "";
-  const list = raw
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  return list.length > 0 && list.includes(email.trim().toLowerCase());
-}
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -25,7 +20,7 @@ export async function middleware(request: NextRequest) {
 
   const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
   const session = await verifyAdminToken(token);
-  const authorized = Boolean(session && isAllowedEmailEdge(session.email));
+  const authorized = Boolean(session && isAllowedAdminEmail(session.email));
 
   if (!authorized) {
     if (pathname.startsWith("/api/")) {

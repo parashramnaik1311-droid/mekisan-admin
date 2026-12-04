@@ -101,3 +101,17 @@ export async function verifyAdminToken(token: string | undefined | null): Promis
     return null;
   }
 }
+
+export function parseAllowedAdminEmails(): string[] {
+  const raw = process.env.ADMIN_ALLOWED_EMAILS || "";
+  return raw
+    .split(/[,;\n]+/)
+    .map((e) => e.replace(/^['"\s]+|['"\s]+$/g, "").toLowerCase())
+    .filter(Boolean);
+}
+
+export function isAllowedAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  const list = parseAllowedAdminEmails();
+  return list.length > 0 && list.includes(normalized);
+}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  getAllowedAdminEmails,
   isEmailAllowedAdmin,
   isSameOriginRequest,
   verifyMasterPasscode,
@@ -62,6 +63,16 @@ export async function POST(req: Request) {
       );
     }
 
+    if (getAllowedAdminEmails().length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Server configuration error: ADMIN_ALLOWED_EMAILS is missing in Vercel/Netlify environment variables. Add it and Redeploy.",
+        },
+        { status: 500 }
+      );
+    }
+
     if (!isEmailAllowedAdmin(email)) {
       recordFailedLogin(ip);
       return NextResponse.json(
@@ -71,6 +82,16 @@ export async function POST(req: Request) {
     }
 
     if (mode === "passcode") {
+      const configuredPasscode = process.env.ADMIN_PASSCODE?.trim();
+      if (!configuredPasscode || configuredPasscode.length < 8) {
+        return NextResponse.json(
+          {
+            error:
+              "Server configuration error: ADMIN_PASSCODE (min 8 chars) is missing in environment variables.",
+          },
+          { status: 500 }
+        );
+      }
       if (!verifyMasterPasscode(secret)) {
         recordFailedLogin(ip);
         return NextResponse.json({ error: "Invalid Admin Passcode." }, { status: 401 });

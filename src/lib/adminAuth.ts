@@ -4,23 +4,18 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import {
   ADMIN_COOKIE_NAME,
+  isAllowedAdminEmail,
+  parseAllowedAdminEmails,
   verifyAdminToken,
   type AdminSessionPayload,
 } from "./sessionToken";
 
 export function getAllowedAdminEmails(): string[] {
-  const raw = process.env.ADMIN_ALLOWED_EMAILS || "";
-  return raw
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
+  return parseAllowedAdminEmails();
 }
 
 export function isEmailAllowedAdmin(email: string): boolean {
-  const normalized = email.trim().toLowerCase();
-  const allowed = getAllowedAdminEmails();
-  if (allowed.length === 0) return false;
-  return allowed.includes(normalized);
+  return isAllowedAdminEmail(email);
 }
 
 export function verifyMasterPasscode(inputPasscode: string): boolean {
