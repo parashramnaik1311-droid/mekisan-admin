@@ -5,7 +5,7 @@ import {
   isMissingTableOrColumnError,
   logAdminAudit,
 } from "@/lib/auditLog";
-import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { diagnoseSupabaseError, getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
   const auth = await authorizeAdminApi(req, "riders");
@@ -24,7 +24,11 @@ export async function GET(req: Request) {
       partnersRes = await sb.from("delivery_partners").select("*");
     }
     if (partnersRes.error) {
-      throw new Error(partnersRes.error.message || "Query on delivery_partners failed");
+      throw new Error(
+        diagnoseSupabaseError(
+          partnersRes.error.message || "Query on delivery_partners failed"
+        )
+      );
     }
 
     const [penaltiesRes, unassignedRes, authUsersRes] = await Promise.all([

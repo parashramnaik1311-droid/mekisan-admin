@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
 import { formatErrorMessage } from "@/lib/auditLog";
 import { detectRuleViolations } from "@/lib/ruleViolations";
-import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { diagnoseSupabaseError, getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
   const auth = await authorizeAdminApi(req, "dashboard");
@@ -33,7 +33,9 @@ export async function GET(req: Request) {
     if (partnersRes.error) {
       return NextResponse.json(
         {
-          error: `Delivery partners query failed: ${partnersRes.error.message}. Check SUPABASE_SERVICE_ROLE_KEY & NEXT_PUBLIC_SUPABASE_URL.`,
+          error: diagnoseSupabaseError(
+            `Delivery partners query failed: ${partnersRes.error.message}`
+          ),
         },
         { status: 500 }
       );
