@@ -16,6 +16,36 @@ export interface RuleViolationItem {
   strikePauseReason: string | null;
 }
 
+function haversineKmAdmin(
+  lat1?: number | null,
+  lng1?: number | null,
+  lat2?: number | null,
+  lng2?: number | null
+): number | null {
+  if (
+    typeof lat1 !== "number" ||
+    typeof lng1 !== "number" ||
+    typeof lat2 !== "number" ||
+    typeof lng2 !== "number" ||
+    !Number.isFinite(lat1) ||
+    !Number.isFinite(lng1) ||
+    !Number.isFinite(lat2) ||
+    !Number.isFinite(lng2) ||
+    (lat1 === 0 && lng1 === 0) ||
+    (lat2 === 0 && lng2 === 0)
+  ) {
+    return null;
+  }
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 100) / 100;
+}
+
 function resolveHoldState(
   entity: Record<string, unknown> | null | undefined,
   meta: Record<string, unknown> | undefined
@@ -132,10 +162,16 @@ export function detectRuleViolations(params: {
     }
   }
 
-  // 2. Seller / Shop Rule Violations
+  // 2. Seller / Shop Rule Violations & Shop Lookup
+  const shopsByOwnerId = new Map<string, Array<Record<string, unknown>>>();
   for (const s of params.shops) {
     const id = String(s.id || "");
     const userId = s.owner_user_id ? String(s.owner_user_id) : null;
+    if (userId) {
+      const list = shopsByOwnerId.get(userId) ?? [];
+      list.push(s);
+      shopsByOwnerId.set(userId, list);
+    }
     const meta = userId ? params.authUserMap.get(userId) : undefined;
     const strikeCount = Math.max(
       Number(s.fraud_strike_count || 0),
@@ -200,6 +236,66 @@ export function detectRuleViolations(params: {
         ...hold,
       });
     }
+
+    // Seller-as-Buyer 1 km Violated Radius & Self-Order Audit across placed orders
+    if (buyerId && shopsByOwnerId.has(buyerId)) {
+      const sellerShops = shopsByOwnerId.get(buyerId) ?? [];
+      const orderShopId = o.shop_id ? String(o.shop_id) : "";
+      for (const ownShop of sellerShops) {
+        const ownId = String(ownShop.id || "");
+        const sMeta = params.authUserMap.get(buyerId);
+        const hold = resolveHoldState(ownShop, sMeta);
+        const strikeCount = Math.max(
+          Number(ownShop.fraud_strike_count || 0),
+          Number(sMeta?.fraud_strike_count || 0)
+        );
+        const blockedUntil =
+          (ownShop.blocked_until as string | null) ?? (sMeta?.blocked_until as string | null) ?? null;
+        const isPerm = Boolean(ownShop.is_permanently_blocked || sMeta?.is_permanently_blocked);
+
+        if (orderShopId && orderShopId === ownId) {
+          pushViolation({
+            id: `viol-s-self-${ownId}-${String(o.id)}`,
+            userType: "seller",
+            entityId: ownId,
+            userId: buyerId,
+            name: String(ownShop.shop_name || "Vendor"),
+            phone: String(ownShop.phone || o.mobile || "-"),
+            ruleCode: "SELF_ORDER_VIOLATION",
+            severity: "critical",
+            description: `Seller ordered from own shop (${String(ownShop.shop_name || ownId)}) in Order ${String(o.order_code || "")}.`,
+            strikeCount,
+            blockedUntil,
+            isPermanentlyBlocked: isPerm,
+            ...hold,
+          });
+        } else {
+          const kmFromOwn = haversineKmAdmin(
+            typeof o.buyer_lat === "number" ? o.buyer_lat : Number(o.buyer_lat),
+            typeof o.buyer_lng === "number" ? o.buyer_lng : Number(o.buyer_lng),
+            typeof ownShop.lat === "number" ? ownShop.lat : Number(ownShop.lat),
+            typeof ownShop.lng === "number" ? ownShop.lng : Number(ownShop.lng)
+          );
+          if (kmFromOwn !== null && kmFromOwn <= 1.0) {
+            pushViolation({
+              id: `viol-s-1km-${ownId}-${String(o.id)}`,
+              userType: "seller",
+              entityId: ownId,
+              userId: buyerId,
+              name: String(ownShop.shop_name || "Vendor"),
+              phone: String(ownShop.phone || o.mobile || "-"),
+              ruleCode: "SELLER_1KM_RADIUS_VIOLATION",
+              severity: "high",
+              description: `Seller placed Buyer order #${String(o.order_code || "")} within ${kmFromOwn.toFixed(2)} km (<= 1 km violated zone) of own shop.`,
+              strikeCount,
+              blockedUntil,
+              isPermanentlyBlocked: isPerm,
+              ...hold,
+            });
+          }
+        }
+      }
+    }
   }
 
   for (const [buyerId, info] of buyerCancels.entries()) {
@@ -224,30 +320,59 @@ export function detectRuleViolations(params: {
     }
   }
 
-  // 4. Open Admin Fraud Alerts
+  // 4. Open Admin Fraud Alerts (enrich with real shop / partner / buyer profile info)
+  const partnerById = new Map(params.partners.map((p) => [String(p.id || ""), p]));
   for (const al of params.fraudAlerts) {
     if (al.status === "dismissed") continue;
     const riderId = al.rider_id ? String(al.rider_id) : null;
     const sellerUserId = al.seller_user_id ? String(al.seller_user_id) : null;
     const buyerUserId = al.buyer_user_id ? String(al.buyer_user_id) : null;
-    const targetType = riderId ? "partner" : sellerUserId ? "seller" : "buyer";
-    const entityId = riderId || sellerUserId || buyerUserId || String(al.id);
+    const sellerShop = sellerUserId ? (shopsByOwnerId.get(sellerUserId)?.[0] ?? null) : null;
+    const partnerRow = riderId ? (partnerById.get(riderId) ?? null) : null;
+
+    const targetType = riderId ? "partner" : sellerShop || sellerUserId ? "seller" : "buyer";
+    const entityId =
+      riderId ||
+      (sellerShop ? String(sellerShop.id) : sellerUserId) ||
+      buyerUserId ||
+      String(al.id);
     const userId = sellerUserId || buyerUserId || null;
     const meta = userId ? params.authUserMap.get(userId) : undefined;
-    const hold = resolveHoldState(null, meta);
+    const hold = resolveHoldState(sellerShop || partnerRow, meta);
+    const resolvedName = sellerShop
+      ? String(sellerShop.shop_name || "Vendor")
+      : partnerRow
+      ? String(partnerRow.full_name || "Rider")
+      : String(meta?.full_name || `${targetType.toUpperCase()} Alert`);
+    const resolvedPhone = String(
+      sellerShop?.phone || partnerRow?.phone || meta?.phone || "-"
+    );
+
     pushViolation({
       id: `viol-al-${String(al.id)}`,
       userType: targetType,
       entityId,
       userId,
-      name: `${targetType.toUpperCase()} Alert`,
-      phone: "-",
+      name: resolvedName,
+      phone: resolvedPhone,
       ruleCode: String(al.alert_type || "SUSPICIOUS_ACTIVITY"),
       severity: (al.severity as "critical" | "high" | "warning") || "high",
       description: String(al.details || "Suspicious cross-account or proxy rule violation."),
-      strikeCount: Number(meta?.fraud_strike_count || 0),
-      blockedUntil: (meta?.blocked_until as string | null) ?? null,
-      isPermanentlyBlocked: Boolean(meta?.is_permanently_blocked),
+      strikeCount: Math.max(
+        Number(sellerShop?.fraud_strike_count || 0),
+        Number(partnerRow?.fraud_strike_count || 0),
+        Number(meta?.fraud_strike_count || 0)
+      ),
+      blockedUntil:
+        (sellerShop?.blocked_until as string | null) ??
+        (partnerRow?.blocked_until as string | null) ??
+        (meta?.blocked_until as string | null) ??
+        null,
+      isPermanentlyBlocked: Boolean(
+        sellerShop?.is_permanently_blocked ||
+          partnerRow?.is_permanently_blocked ||
+          meta?.is_permanently_blocked
+      ),
       ...hold,
     });
   }
