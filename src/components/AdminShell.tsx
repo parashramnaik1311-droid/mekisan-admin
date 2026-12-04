@@ -15,6 +15,7 @@ import {
   Moon,
   Package,
   Search,
+  Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -46,6 +47,7 @@ import SupportDisputesPanel from "./SupportDisputesPanel";
 import AnalyticsPanel from "./AnalyticsPanel";
 import RbacAuditPanel from "./RbacAuditPanel";
 import SystemSettingsPanel from "./SystemSettingsPanel";
+import NotificationsCenterPanel from "./NotificationsCenterPanel";
 
 interface AdminShellProps {
   adminEmail: string;
@@ -63,6 +65,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "vendors", label: "Vendor Management", icon: Store },
   { id: "riders", label: "Rider Management", icon: Truck },
   { id: "customers", label: "App Users (Buyer/Seller/Rider)", icon: Users },
+  { id: "notifications", label: "Zomato Push Alerts", icon: Send },
   { id: "marketing", label: "Offers & Marketing", icon: Megaphone },
   { id: "finance", label: "Payments & Finance", icon: Landmark },
   { id: "zones", label: "Delivery & Zones", icon: MapPin },
@@ -266,7 +269,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
     : [];
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-[#F4F7F3] dark:bg-[#09130D]">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[#F4F7F3] dark:bg-[#09130D] overflow-x-hidden">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-[#0F2919] text-white p-4 justify-between shrink-0">
         <div className="space-y-5">
@@ -330,8 +333,8 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         </div>
       </aside>
 
-      {/* Mobile Top Header */}
-      <header className="lg:hidden bg-[#0F2919] text-white px-4 py-3 flex items-center justify-between">
+      {/* Mobile Top Header (Sticky + Responsive) */}
+      <header className="lg:hidden sticky top-0 z-30 bg-[#0F2919] text-white px-3.5 py-2.5 flex items-center justify-between shadow-md">
         <div className="flex items-center gap-2">
           <div className="h-8 w-8 rounded-lg bg-white p-0.5 overflow-hidden">
             <img src="/logo.jpg" alt="Me Kisan OS" className="h-full w-full object-contain" />
@@ -373,42 +376,69 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
       </header>
 
       {mobileMenuOpen && (
-        <div className="lg:hidden bg-[#143722] text-white px-4 py-3 space-y-1 max-h-96 overflow-y-auto">
-          {visibleNav.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold ${
-                  activeTab === item.id ? "bg-[#1B5E20] text-[#FDD835]" : "text-emerald-100"
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            className="w-full flex items-center gap-2 rounded-xl bg-rose-600/30 px-3 py-2 text-xs font-extrabold text-rose-100"
+        <div
+          onClick={() => setMobileMenuOpen(false)}
+          className="lg:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#143722] text-white px-4 py-4 space-y-1 max-h-[82vh] overflow-y-auto shadow-2xl border-b border-emerald-800"
           >
-            <LogOut className="h-4 w-4" />
-            <span>Sign Out ({adminEmail})</span>
-          </button>
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
+              <span className="text-xs font-black uppercase tracking-wider text-[#8BC34A]">
+                {ROLE_LABELS[adminRole]} • Navigation
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="rounded-lg bg-white/10 p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {visibleNav.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs font-extrabold ${
+                    activeTab === item.id ? "bg-[#1B5E20] text-[#FDD835]" : "text-emerald-100"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon className="h-4 w-4" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.id === "rbac" && ruleViolations.length > 0 && (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white">
+                      {ruleViolations.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="w-full flex items-center gap-2 rounded-xl bg-rose-600/30 px-3 py-2.5 text-xs font-extrabold text-rose-100 mt-2"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Sign Out ({adminEmail})</span>
+            </button>
+          </div>
         </div>
       )}
 
       {/* Main Content */}
-      <main className="flex-1 p-4 sm:p-6 lg:p-7 max-w-7xl w-full mx-auto space-y-4">
+      <main className="flex-1 min-w-0 p-3 sm:p-5 lg:p-7 max-w-7xl w-full mx-auto space-y-4">
         {/* Global Top Bar: Search Bar + Notification Bell + Dark Mode Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm">
-          <div className="relative flex-1 min-w-[220px] max-w-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
+          <div className="relative flex-1 min-w-0 sm:max-w-xl">
             <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -485,7 +515,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 top-full mt-2 z-50 w-80 sm:w-96 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl space-y-2.5 max-h-96 overflow-y-auto">
+              <div className="fixed left-4 right-4 top-16 sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:absolute z-50 sm:w-96 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl space-y-2.5 max-h-[75vh] overflow-y-auto">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                   <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                     <ShieldAlert className="h-4 w-4 text-rose-600" />
@@ -593,6 +623,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         {activeTab === "vendors" && <ShopsProvidersPanel onNotify={notify} />}
         {activeTab === "riders" && <PartnersKycPanel onNotify={notify} />}
         {activeTab === "customers" && <CustomersPanel onNotify={notify} />}
+        {activeTab === "notifications" && <NotificationsCenterPanel onNotify={notify} />}
         {activeTab === "marketing" && <MarketingPanel onNotify={notify} />}
         {activeTab === "finance" && <PayoutsLedgerPanel onNotify={notify} />}
         {activeTab === "zones" && <ZonesPanel onNotify={notify} />}

@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BadgeCheck,
   ExternalLink,
+  Eye,
   Gift,
   MapPin,
   Search,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import type { DeliveryPartnerRow } from "./AdminTypes";
 import StrikeControlBar from "./StrikeControlBar";
+import KycDocVerifierModal from "./KycDocVerifierModal";
 
 interface PartnersKycPanelProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
@@ -30,6 +32,7 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [limitDraft, setLimitDraft] = useState<Record<string, string>>({});
   const [assignDraft, setAssignDraft] = useState<Record<string, string>>({});
+  const [verifyPartnerTarget, setVerifyPartnerTarget] = useState<DeliveryPartnerRow | null>(null);
 
   const loadPartners = async () => {
     setLoading(true);
@@ -241,43 +244,54 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                     )}
                   </div>
 
-                  {/* KYC Actions */}
+                  {/* KYC Actions (Requires View-Only Doc Verification first) */}
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busyId === p.id}
-                      onClick={() => void act(p.id, "approve_kyc")}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#1B5E20] px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-50"
+                      onClick={() => setVerifyPartnerTarget(p)}
+                      className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold disabled:opacity-50 ${
+                        kyc === "verified"
+                          ? "border border-slate-300 bg-slate-50 text-slate-800"
+                          : "bg-[#1B5E20] text-white"
+                      }`}
                     >
-                      <BadgeCheck className="h-3.5 w-3.5" />
-                      <span>Approve KYC</span>
+                      {kyc === "verified" ? (
+                        <Eye className="h-3.5 w-3.5" />
+                      ) : (
+                        <BadgeCheck className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {kyc === "verified" ? "View Verified Docs" : "View & Verify KYC"}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={busyId === p.id}
-                      onClick={() => void act(p.id, "reject_kyc")}
-                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 disabled:opacity-50"
-                    >
-                      <ShieldX className="h-3.5 w-3.5" />
-                      <span>Reject</span>
-                    </button>
+                    {kyc === "verified" && (
+                      <button
+                        type="button"
+                        disabled={busyId === p.id}
+                        onClick={() => setVerifyPartnerTarget(p)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 disabled:opacity-50"
+                      >
+                        <ShieldX className="h-3.5 w-3.5" />
+                        <span>Reject / Revoke</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Documents Row */}
+                {/* Documents Row (Strictly View-Only Modal Triggers) */}
                 {docLinks.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {docLinks.map((d) => (
-                      <a
+                      <button
                         key={d.label}
-                        href={d.url!}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        type="button"
+                        onClick={() => setVerifyPartnerTarget(p)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50"
                       >
+                        <Eye className="h-3 w-3" />
                         <span>{d.label}</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -402,6 +416,67 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
             );
           })}
         </div>
+      )}
+
+      {verifyPartnerTarget && (
+        <KycDocVerifierModal
+          open={Boolean(verifyPartnerTarget)}
+          entityType="partner"
+          entityName={verifyPartnerTarget.full_name}
+          subTitle={`${verifyPartnerTarget.phone} • ${(verifyPartnerTarget.vehicle_type || "bike").toUpperCase()} (${verifyPartnerTarget.vehicle_number}) • ${verifyPartnerTarget.village}`}
+          consentAccepted={verifyPartnerTarget.kyc_consent_accepted}
+          autoCheck={verifyPartnerTarget.kyc_auto_check}
+          existingDocErrors={verifyPartnerTarget.kyc_doc_errors}
+          busy={busyId === verifyPartnerTarget.id}
+          docs={[
+            {
+              key: "aadhaar_front_url",
+              label: "Aadhaar Front",
+              url: verifyPartnerTarget.aadhaar_front_url,
+              required: true,
+            },
+            {
+              key: "aadhaar_back_url",
+              label: "Aadhaar Back",
+              url: verifyPartnerTarget.aadhaar_back_url,
+              required: true,
+            },
+            {
+              key: "pan_url",
+              label: "PAN Card",
+              url: verifyPartnerTarget.pan_url,
+              required: true,
+            },
+            {
+              key: "dl_url",
+              label: "Driving License (DL)",
+              url: verifyPartnerTarget.dl_url,
+              required: true,
+            },
+            {
+              key: "selfie_url",
+              label: "Live Selfie",
+              url: verifyPartnerTarget.selfie_url,
+              required: true,
+            },
+          ]}
+          onClose={() => setVerifyPartnerTarget(null)}
+          onApprove={async ({ verifiedDocs }) => {
+            await act(verifyPartnerTarget.id, "approve_kyc", {
+              kycVerifiedDocs: verifiedDocs,
+            });
+            setVerifyPartnerTarget(null);
+            onNotify("Partner KYC verified & approved! Rider notified.");
+          }}
+          onReject={async ({ reason, docErrors }) => {
+            await act(verifyPartnerTarget.id, "reject_kyc", {
+              kycRejectionReason: reason,
+              kycDocErrors: docErrors,
+            });
+            setVerifyPartnerTarget(null);
+            onNotify("Partner KYC rejected with field errors & notification sent.");
+          }}
+        />
       )}
     </div>
   );

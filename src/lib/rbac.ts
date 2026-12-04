@@ -12,6 +12,7 @@ export type AdminSectionId =
   | "riders"
   | "customers"
   | "marketing"
+  | "notifications"
   | "finance"
   | "zones"
   | "support"
@@ -43,6 +44,7 @@ export const ROLE_PERMISSIONS: Record<AdminRole, AdminSectionId[]> = {
     "riders",
     "customers",
     "marketing",
+    "notifications",
     "finance",
     "zones",
     "support",
@@ -55,13 +57,14 @@ export const ROLE_PERMISSIONS: Record<AdminRole, AdminSectionId[]> = {
     "orders",
     "vendors",
     "riders",
+    "notifications",
     "zones",
     "support",
     "analytics",
   ],
-  support_agent: ["dashboard", "orders", "customers", "support"],
+  support_agent: ["dashboard", "orders", "customers", "notifications", "support"],
   finance: ["dashboard", "orders", "finance", "support", "analytics"],
-  marketing: ["dashboard", "customers", "marketing", "analytics"],
+  marketing: ["dashboard", "customers", "marketing", "notifications", "analytics"],
 };
 
 export function isValidAdminRole(value: unknown): value is AdminRole {

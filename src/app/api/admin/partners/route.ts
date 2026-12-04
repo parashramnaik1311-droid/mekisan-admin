@@ -6,6 +6,7 @@ import {
   logAdminAudit,
 } from "@/lib/auditLog";
 import { diagnoseSupabaseError, getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { dispatchAppNotification } from "@/lib/pushNotification";
 
 export async function GET(req: Request) {
   const auth = await authorizeAdminApi(req, "riders");
@@ -116,6 +117,9 @@ export async function PATCH(req: Request) {
       orderId?: string;
       incentiveAmount?: number;
       incentiveNote?: string;
+      kycRejectionReason?: string;
+      kycDocErrors?: Record<string, string>;
+      kycVerifiedDocs?: string[];
     };
 
     if (!body.partnerId || !body.action) {
@@ -125,58 +129,131 @@ export async function PATCH(req: Request) {
     const sb = getSupabaseAdmin();
 
     if (body.action === "approve_kyc") {
+      const approvePayload: Record<string, unknown> = {
+        kyc_status: "verified",
+        verified: true,
+        kyc_verified_at: new Date().toISOString(),
+        kyc_rejection_reason: null,
+        kyc_doc_errors: {},
+        ...(Array.isArray(body.kycVerifiedDocs) ? { kyc_verified_docs: body.kycVerifiedDocs } : {}),
+      };
       let { data, error } = await sb
         .from("delivery_partners")
-        .update({ kyc_status: "verified", verified: true })
+        .update(approvePayload)
         .eq("id", body.partnerId)
         .select("*")
         .single();
       if (error && isMissingTableOrColumnError(error)) {
         const retry = await sb
           .from("delivery_partners")
-          .update({ verified: true })
+          .update({ kyc_status: "verified", verified: true })
           .eq("id", body.partnerId)
           .select("*")
           .single();
-        data = retry.data;
-        error = retry.error;
+        if (retry.error && isMissingTableOrColumnError(retry.error)) {
+          const retry2 = await sb
+            .from("delivery_partners")
+            .update({ verified: true })
+            .eq("id", body.partnerId)
+            .select("*")
+            .single();
+          data = retry2.data;
+          error = retry2.error;
+        } else {
+          data = retry.data;
+          error = retry.error;
+        }
       }
       if (error) throw new Error(error.message);
+
+      if (data?.user_id) {
+        await dispatchAppNotification({
+          targetRole: "partner",
+          targetUserId: String(data.user_id),
+          title: "Rider KYC Approved 🎉 Go Online Now!",
+          message: `Welcome ${String(data.full_name || "Partner")}! Admin verified your KYC documents. You can now Go Online & accept deliveries.`,
+          badge: "KYC_APPROVED",
+          actionRoute: "/",
+          ctaLabel: "Go Online",
+          createdBy: auth.session.email,
+        });
+      }
+
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
         action: "RIDER_KYC_APPROVED",
         entityType: "delivery_partners",
         entityId: body.partnerId,
+        details: { verifiedDocs: body.kycVerifiedDocs || [] },
         req,
       });
       return NextResponse.json({ partner: data });
     }
 
     if (body.action === "reject_kyc") {
+      const reasonText =
+        body.kycRejectionReason || "Uploaded KYC documents failed verification. Check highlighted slots.";
+      const docErrObj =
+        body.kycDocErrors && typeof body.kycDocErrors === "object" ? body.kycDocErrors : {};
+      const rejectPayload: Record<string, unknown> = {
+        kyc_status: "rejected",
+        verified: false,
+        is_online: false,
+        kyc_rejection_reason: reasonText,
+        kyc_doc_errors: docErrObj,
+        kyc_verified_docs: [],
+      };
       let { data, error } = await sb
         .from("delivery_partners")
-        .update({ kyc_status: "rejected", verified: false, is_online: false })
+        .update(rejectPayload)
         .eq("id", body.partnerId)
         .select("*")
         .single();
       if (error && isMissingTableOrColumnError(error)) {
         const retry = await sb
           .from("delivery_partners")
-          .update({ verified: false, is_online: false })
+          .update({ kyc_status: "rejected", verified: false, is_online: false })
           .eq("id", body.partnerId)
           .select("*")
           .single();
-        data = retry.data;
-        error = retry.error;
+        if (retry.error && isMissingTableOrColumnError(retry.error)) {
+          const retry2 = await sb
+            .from("delivery_partners")
+            .update({ verified: false, is_online: false })
+            .eq("id", body.partnerId)
+            .select("*")
+            .single();
+          data = retry2.data;
+          error = retry2.error;
+        } else {
+          data = retry.data;
+          error = retry.error;
+        }
       }
       if (error) throw new Error(error.message);
+
+      if (data?.user_id) {
+        await dispatchAppNotification({
+          targetRole: "partner",
+          targetUserId: String(data.user_id),
+          title: "Rider KYC Rejected — Fix Documents ❌",
+          message: reasonText,
+          badge: "KYC_REJECTED",
+          actionRoute: "/profile?panel=edit",
+          ctaLabel: "Re-Upload Docs",
+          metadata: { docErrors: docErrObj },
+          createdBy: auth.session.email,
+        });
+      }
+
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
         action: "RIDER_KYC_REJECTED",
         entityType: "delivery_partners",
         entityId: body.partnerId,
+        details: { reason: reasonText, docErrors: docErrObj },
         req,
       });
       return NextResponse.json({ partner: data });

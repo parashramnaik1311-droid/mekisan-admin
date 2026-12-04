@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import {
   BadgeCheck,
   Clock,
+  Eye,
   Landmark,
   Search,
   ShieldX,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import type { AgroShopRow, ProviderRow, ShopProductRow, ShopReviewRow } from "./AdminTypes";
 import StrikeControlBar from "./StrikeControlBar";
+import KycDocVerifierModal from "./KycDocVerifierModal";
 
 interface ShopsProvidersPanelProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
@@ -34,6 +36,7 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
   const [busyId, setBusyId] = useState<string | null>(null);
   const [commissionDraft, setCommissionDraft] = useState<Record<string, string>>({});
   const [priceDraft, setPriceDraft] = useState<Record<string, string>>({});
+  const [verifyShopTarget, setVerifyShopTarget] = useState<AgroShopRow | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -276,8 +279,8 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                 </span>
               </div>
 
-              {/* Uploaded Seller KYC Documents */}
-              <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {/* Uploaded Seller KYC Documents (Strictly View-Only Inspection) */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {[
                   { label: "Aadhaar / ID", url: shop.aadhaar_doc_url },
                   { label: "Krushi / Shop License", url: shop.license_doc_url },
@@ -285,15 +288,15 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                   { label: "Shop Front", url: shop.shop_front_photo_url },
                 ].map((doc) =>
                   doc.url ? (
-                    <a
+                    <button
                       key={doc.label}
-                      href={doc.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800 hover:underline"
+                      type="button"
+                      onClick={() => setVerifyShopTarget(shop)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800 hover:bg-emerald-100"
                     >
-                      📄 {doc.label} ↗
-                    </a>
+                      <Eye className="h-3 w-3" />
+                      <span>{doc.label}</span>
+                    </button>
                   ) : (
                     <span
                       key={doc.label}
@@ -310,30 +313,37 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                 <button
                   type="button"
                   disabled={busyId === shop.id}
-                  onClick={() => {
-                    if (shop.verified) {
+                  onClick={() => setVerifyShopTarget(shop)}
+                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+                    shop.verified
+                      ? "border border-slate-300 bg-slate-50 text-slate-800"
+                      : "bg-[#1B5E20] text-white"
+                  }`}
+                >
+                  {shop.verified ? <Eye className="h-3.5 w-3.5" /> : <BadgeCheck className="h-3.5 w-3.5" />}
+                  <span>{shop.verified ? "View Verified Docs" : "View & Verify KYC"}</span>
+                </button>
+                {shop.verified && (
+                  <button
+                    type="button"
+                    disabled={busyId === shop.id}
+                    onClick={() => {
                       const rsn = window.prompt(
                         `Revoke / Reject KYC for ${shop.shop_name}? Enter reason:`,
-                        "Documents verification failed / unclear"
+                        "Documents revoked by Admin"
                       );
                       if (rsn === null) return;
                       void updateShop(shop.id, {
                         verified: false,
                         kyc_rejection_reason: rsn.trim() || "Revoked by Admin",
                       });
-                    } else {
-                      void updateShop(shop.id, { verified: true });
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold ${
-                    shop.verified
-                      ? "border border-rose-200 bg-rose-50 text-rose-700"
-                      : "bg-[#1B5E20] text-white"
-                  }`}
-                >
-                  {shop.verified ? <ShieldX className="h-3.5 w-3.5" /> : <BadgeCheck className="h-3.5 w-3.5" />}
-                  <span>{shop.verified ? "Revoke / Reject KYC" : "Approve KYC"}</span>
-                </button>
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-extrabold text-rose-700"
+                  >
+                    <ShieldX className="h-3.5 w-3.5" />
+                    <span>Revoke KYC</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -542,6 +552,63 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
             </div>
           ))}
         </div>
+      )}
+
+      {verifyShopTarget && (
+        <KycDocVerifierModal
+          open={Boolean(verifyShopTarget)}
+          entityType="seller"
+          entityName={verifyShopTarget.shop_name}
+          subTitle={`${verifyShopTarget.owner_name} • ${verifyShopTarget.phone} • Lic: ${verifyShopTarget.license_no}`}
+          consentAccepted={verifyShopTarget.kyc_consent_accepted}
+          autoCheck={verifyShopTarget.kyc_auto_check}
+          existingDocErrors={verifyShopTarget.kyc_doc_errors}
+          busy={busyId === verifyShopTarget.id}
+          docs={[
+            {
+              key: "aadhaar_doc_url",
+              label: "Owner Aadhaar / ID Card",
+              url: verifyShopTarget.aadhaar_doc_url,
+              required: true,
+            },
+            {
+              key: "license_doc_url",
+              label: "Krushi / Shop License",
+              url: verifyShopTarget.license_doc_url,
+              required: true,
+            },
+            {
+              key: "gst_doc_url",
+              label: "GST / PAN Certificate",
+              url: verifyShopTarget.gst_doc_url,
+              required: false,
+            },
+            {
+              key: "shop_front_photo_url",
+              label: "Shop Front Photo",
+              url: verifyShopTarget.shop_front_photo_url,
+              required: false,
+            },
+          ]}
+          onClose={() => setVerifyShopTarget(null)}
+          onApprove={async ({ verifiedDocs }) => {
+            await updateShop(verifyShopTarget.id, {
+              verified: true,
+              kyc_verified_docs: verifiedDocs,
+            });
+            setVerifyShopTarget(null);
+            onNotify("Seller KYC verified & approved! Notification sent.");
+          }}
+          onReject={async ({ reason, docErrors }) => {
+            await updateShop(verifyShopTarget.id, {
+              verified: false,
+              kyc_rejection_reason: reason,
+              kyc_doc_errors: docErrors,
+            });
+            setVerifyShopTarget(null);
+            onNotify("Seller KYC rejected with field errors & notification sent.");
+          }}
+        />
       )}
     </div>
   );

@@ -10,10 +10,24 @@ html.dark {
   color-scheme: dark;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 body {
   background-color: #f4f7f3;
   color: #0f1f14;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 html.dark body {

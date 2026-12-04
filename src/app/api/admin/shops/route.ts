@@ -6,6 +6,7 @@ import {
   logAdminAudit,
 } from "@/lib/auditLog";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { dispatchAppNotification } from "@/lib/pushNotification";
 
 export async function GET(req: Request) {
   const auth = await authorizeAdminApi(req, "vendors");
@@ -126,6 +127,8 @@ export async function PATCH(req: Request) {
       id: string;
       verified?: boolean;
       kyc_rejection_reason?: string;
+      kyc_doc_errors?: Record<string, string>;
+      kyc_verified_docs?: string[];
       allow_self_delivery?: boolean;
       is_open?: boolean;
       open_time?: string;
@@ -155,6 +158,31 @@ export async function PATCH(req: Request) {
         .select("*, agro_shops(shop_name), products(name, technical_name, pack_size, type)")
         .single();
       if (error) throw error;
+
+      if (typeof body.verified === "boolean" && data?.owner_user_id) {
+        await dispatchAppNotification({
+          targetRole: "seller",
+          targetUserId: String(data.owner_user_id),
+          title: body.verified
+            ? "Seller KYC Approved 🎉 Shop Unlocked!"
+            : "Seller KYC Rejected — Action Needed ❌",
+          message: body.verified
+            ? `${String(data.shop_name || "Your Shop")} verified by Admin! All Seller Hub tools, orders & payouts are now active.`
+            : `${String(data.shop_name || "Your Shop")}: ${String(
+                body.kyc_rejection_reason ||
+                  "Uploaded documents need correction. Check highlighted fields in Seller Hub."
+              )}`,
+          badge: body.verified ? "KYC_APPROVED" : "KYC_REJECTED",
+          actionRoute: "/seller",
+          ctaLabel: body.verified ? "Open Seller Hub" : "Fix Documents",
+          metadata: {
+            shopId: body.id,
+            docErrors: body.kyc_doc_errors || {},
+          },
+          createdBy: auth.session.email,
+        });
+      }
+
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,
@@ -180,11 +208,20 @@ export async function PATCH(req: Request) {
           extendedUpdates.kyc_status = "verified";
           extendedUpdates.kyc_verified_at = new Date().toISOString();
           extendedUpdates.kyc_rejection_reason = null;
+          extendedUpdates.kyc_doc_errors = {};
+          if (Array.isArray(body.kyc_verified_docs)) {
+            extendedUpdates.kyc_verified_docs = body.kyc_verified_docs;
+          }
           extendedUpdates.is_open = true;
         } else {
           extendedUpdates.kyc_status = "rejected";
           extendedUpdates.kyc_rejection_reason =
             body.kyc_rejection_reason || "Documents rejected / revoked by Admin";
+          extendedUpdates.kyc_doc_errors =
+            body.kyc_doc_errors && typeof body.kyc_doc_errors === "object"
+              ? body.kyc_doc_errors
+              : {};
+          extendedUpdates.kyc_verified_docs = [];
           extendedUpdates.is_open = false;
         }
       }
@@ -219,6 +256,31 @@ export async function PATCH(req: Request) {
       }
 
       if (error) throw error;
+
+      if (typeof body.verified === "boolean" && data?.owner_user_id) {
+        await dispatchAppNotification({
+          targetRole: "seller",
+          targetUserId: String(data.owner_user_id),
+          title: body.verified
+            ? "Seller KYC Approved 🎉 Shop Unlocked!"
+            : "Seller KYC Rejected — Action Needed ❌",
+          message: body.verified
+            ? `${String(data.shop_name || "Your Shop")} verified by Admin! All Seller Hub tools, orders & payouts are now active.`
+            : `${String(data.shop_name || "Your Shop")}: ${String(
+                body.kyc_rejection_reason ||
+                  "Uploaded documents need correction. Check highlighted fields in Seller Hub."
+              )}`,
+          badge: body.verified ? "KYC_APPROVED" : "KYC_REJECTED",
+          actionRoute: "/seller",
+          ctaLabel: body.verified ? "Open Seller Hub" : "Fix Documents",
+          metadata: {
+            shopId: body.id,
+            docErrors: body.kyc_doc_errors || {},
+          },
+          createdBy: auth.session.email,
+        });
+      }
+
       await logAdminAudit({
         actorEmail: auth.session.email,
         actorRole: auth.session.role,

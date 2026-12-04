@@ -87,6 +87,15 @@ export interface AgroShopRow {
   shop_front_photo_url?: string | null;
   kyc_submitted_at?: string | null;
   kyc_verified_at?: string | null;
+  kyc_consent_accepted?: boolean;
+  kyc_doc_errors?: Record<string, string> | null;
+  kyc_auto_check?: {
+    passed?: boolean;
+    score?: number;
+    summary?: string;
+    checks?: Array<{ key: string; label: string; ok: boolean; message: string }>;
+  } | null;
+  kyc_verified_docs?: string[] | null;
   allow_self_delivery?: boolean;
   is_open?: boolean;
   open_time?: string | null;
@@ -171,6 +180,16 @@ export interface DeliveryPartnerRow {
   bank_ifsc?: string | null;
   upi_id?: string | null;
   primary_device_id?: string | null;
+  kyc_rejection_reason?: string | null;
+  kyc_consent_accepted?: boolean;
+  kyc_doc_errors?: Record<string, string> | null;
+  kyc_auto_check?: {
+    passed?: boolean;
+    score?: number;
+    summary?: string;
+    checks?: Array<{ key: string; label: string; ok: boolean; message: string }>;
+  } | null;
+  kyc_verified_docs?: string[] | null;
   fraud_strike_count?: number;
   blocked_until?: string | null;
   is_permanently_blocked?: boolean;
