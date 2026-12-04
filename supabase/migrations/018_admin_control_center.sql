@@ -13,7 +13,22 @@ ALTER TABLE public.agro_shops
   ADD COLUMN IF NOT EXISTS delivery_radius_km NUMERIC(6, 2) NOT NULL DEFAULT 15.0,
   ADD COLUMN IF NOT EXISTS fssai_no TEXT;
 
--- 2. Extend user_security_profiles for Customer Block/Unblock + Default Address
+-- 2. Ensure user_security_profiles exists & extend for Customer Block/Unblock
+CREATE TABLE IF NOT EXISTS public.user_security_profiles (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  phone_number TEXT,
+  email TEXT,
+  device_fingerprint_id TEXT,
+  upi_id TEXT,
+  bank_account_hash TEXT,
+  buyer_terms_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+  buyer_terms_accepted_at TIMESTAMPTZ,
+  seller_terms_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+  seller_terms_accepted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE public.user_security_profiles
   ADD COLUMN IF NOT EXISTS full_name TEXT,
   ADD COLUMN IF NOT EXISTS village TEXT,

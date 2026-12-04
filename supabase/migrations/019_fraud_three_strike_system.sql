@@ -22,7 +22,22 @@ ALTER TABLE public.agro_shops
   ADD COLUMN IF NOT EXISTS suspension_reason TEXT,
   ADD COLUMN IF NOT EXISTS last_strike_at TIMESTAMPTZ;
 
--- 3. Extend user_security_profiles (Buyers / Cross-Role)
+-- 3. Ensure & extend user_security_profiles (Buyers / Cross-Role)
+CREATE TABLE IF NOT EXISTS public.user_security_profiles (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  phone_number TEXT,
+  email TEXT,
+  device_fingerprint_id TEXT,
+  upi_id TEXT,
+  bank_account_hash TEXT,
+  buyer_terms_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+  buyer_terms_accepted_at TIMESTAMPTZ,
+  seller_terms_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+  seller_terms_accepted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE public.user_security_profiles
   ADD COLUMN IF NOT EXISTS fraud_strike_count INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS blocked_until TIMESTAMPTZ,
