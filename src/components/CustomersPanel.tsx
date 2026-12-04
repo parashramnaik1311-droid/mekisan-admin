@@ -23,6 +23,9 @@ interface CustomerRow {
   fraudStrikeCount?: number;
   blockedUntil?: string | null;
   isPermanentlyBlocked?: boolean;
+  strikePaused?: boolean;
+  strikePausedUntil?: string | null;
+  strikePauseReason?: string | null;
   ruleViolationNote?: string | null;
   lastOrderAt: string | null;
   recentOrders: Array<{ id: string; order_code: string; total_amount: number; status: string }>;
@@ -305,6 +308,9 @@ export default function CustomersPanel({ onNotify }: CustomersPanelProps) {
                   blockedUntil={c.blockedUntil}
                   isPermanentlyBlocked={c.isPermanentlyBlocked}
                   suspensionReason={c.blockedReason || null}
+                  strikePaused={c.strikePaused}
+                  strikePausedUntil={c.strikePausedUntil}
+                  strikePauseReason={c.strikePauseReason}
                   onNotify={onNotify}
                   onUpdated={loadCustomers}
                 />

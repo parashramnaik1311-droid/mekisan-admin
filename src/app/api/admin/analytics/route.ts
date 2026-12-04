@@ -12,7 +12,7 @@ export async function GET(req: Request) {
       sb
         .from("orders")
         .select(
-          "id, order_code, shop_id, farmer_user_id, farmer_name, items, total_amount, commission_amount, delivery_fee, platform_fee, status, created_at, updated_at, agro_shops(shop_name, district)"
+          "id, order_code, shop_id, farmer_user_id, farmer_name, items, delivery_mode, commission_amount, company_fee, delivery_fee, platform_fee, status, created_at, updated_at, agro_shops(shop_name, district)"
         )
         .order("created_at", { ascending: false })
         .limit(1000),
@@ -28,44 +28,88 @@ export async function GET(req: Request) {
     const partners = partnersRes.data ?? [];
     const gstPct = Number(cfgRes.data?.gst_percentage ?? 5);
 
-    const validOrders = orders.filter((o) => o.status !== "cancelled" && o.status !== "rejected");
-    const totalSales = validOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
-    const totalCommission = validOrders.reduce((s, o) => s + Number(o.commission_amount || 0), 0);
-    const totalPlatformFees = validOrders.reduce((s, o) => s + Number(o.platform_fee || 0), 0);
-    const estimatedGst = Math.round((totalCommission + totalPlatformFees) * (gstPct / 100) * 100) / 100;
+    const validOrders = orders.filter(
+      (o) =>
+        o.status !== "cancelled" &&
+        o.status !== "rejected" &&
+        !String(o.order_code || "").toUpperCase().startsWith("ENQ-")
+    );
 
-    // Top Shops / Vendors
-    const shopAgg = new Map<string, { id: string; name: string; district: string; orders: number; revenue: number }>();
+    const getOrderCompanyShare = (o: Record<string, unknown>) => {
+      const commission = Math.max(0, Number(o.commission_amount || 0));
+      const platformFee = Math.max(0, Number(o.platform_fee || 0));
+      const rawCompFee = Number(o.company_fee || 0);
+      const deliveryFee = Math.max(0, Number(o.delivery_fee || 0));
+      const companyDeliveryShare =
+        rawCompFee > 0
+          ? rawCompFee
+          : o.delivery_mode === "delivery" && deliveryFee > 0
+          ? Math.round(deliveryFee * 0.25 * 100) / 100
+          : 0;
+      const total = Math.round((commission + platformFee + companyDeliveryShare) * 100) / 100;
+      return { commission, platformFee, companyDeliveryShare, total };
+    };
+
+    let totalCommission = 0;
+    let totalPlatformFees = 0;
+    let totalCompanyDeliveryShare = 0;
+
+    // Top Shops / Vendors strictly by Company Revenue contributed
+    const shopAgg = new Map<
+      string,
+      { id: string; name: string; district: string; orders: number; companyRevenue: number }
+    >();
     for (const s of shops) {
-      shopAgg.set(s.id, { id: s.id, name: s.shop_name, district: s.district, orders: 0, revenue: 0 });
+      shopAgg.set(s.id, {
+        id: s.id,
+        name: s.shop_name,
+        district: s.district,
+        orders: 0,
+        companyRevenue: 0,
+      });
     }
+
     for (const o of validOrders) {
+      const share = getOrderCompanyShare(o as Record<string, unknown>);
+      totalCommission += share.commission;
+      totalPlatformFees += share.platformFee;
+      totalCompanyDeliveryShare += share.companyDeliveryShare;
+
       const existing = shopAgg.get(o.shop_id) || {
         id: o.shop_id,
         name: (o.agro_shops as { shop_name?: string } | null)?.shop_name || "Shop",
         district: (o.agro_shops as { district?: string } | null)?.district || "",
         orders: 0,
-        revenue: 0,
+        companyRevenue: 0,
       };
       existing.orders += 1;
-      existing.revenue += Number(o.total_amount || 0);
+      existing.companyRevenue = Math.round((existing.companyRevenue + share.total) * 100) / 100;
       shopAgg.set(o.shop_id, existing);
     }
+
+    totalCommission = Math.round(totalCommission * 100) / 100;
+    totalPlatformFees = Math.round(totalPlatformFees * 100) / 100;
+    totalCompanyDeliveryShare = Math.round(totalCompanyDeliveryShare * 100) / 100;
+    const totalCompanyRevenue =
+      Math.round((totalCommission + totalPlatformFees + totalCompanyDeliveryShare) * 100) / 100;
+    const estimatedGst = Math.round(totalCompanyRevenue * (gstPct / 100) * 100) / 100;
+
     const topVendors = Array.from(shopAgg.values())
-      .sort((a, b) => b.revenue - a.revenue)
+      .sort((a, b) => b.companyRevenue - a.companyRevenue)
       .slice(0, 10);
 
-    // Top Ordered Items
-    const itemAgg = new Map<string, { name: string; quantity: number; revenue: number }>();
+    // Top Ordered Items (Units count only — no user sales value)
+    const itemAgg = new Map<string, { name: string; quantity: number; orders: number }>();
     for (const o of validOrders) {
-      const list = Array.isArray(o.items) ? (o.items as Array<{ name?: string; quantity?: number; price?: number }>) : [];
+      const list = Array.isArray(o.items)
+        ? (o.items as Array<{ name?: string; quantity?: number }>)
+        : [];
       for (const it of list) {
         const name = (it.name || "Agri Item").trim();
         const qty = Number(it.quantity || 1);
-        const rev = qty * Number(it.price || 0);
-        const cur = itemAgg.get(name) || { name, quantity: 0, revenue: 0 };
+        const cur = itemAgg.get(name) || { name, quantity: 0, orders: 0 };
         cur.quantity += qty;
-        cur.revenue += rev;
+        cur.orders += 1;
         itemAgg.set(name, cur);
       }
     }
@@ -126,13 +170,28 @@ export async function GET(req: Request) {
       .sort((a, b) => b.completed - a.completed)
       .slice(0, 15);
 
+    const exportOrders = validOrders.slice(0, 500).map((o) => {
+      const share = getOrderCompanyShare(o as Record<string, unknown>);
+      return {
+        order_code: o.order_code,
+        shop_name: (o.agro_shops as { shop_name?: string } | null)?.shop_name || "Shop",
+        commission_amount: share.commission,
+        platform_fee: share.platformFee,
+        company_delivery_share: share.companyDeliveryShare,
+        company_revenue: share.total,
+        status: o.status,
+        created_at: o.created_at,
+      };
+    });
+
     return NextResponse.json({
       summary: {
         totalOrders: orders.length,
         validOrders: validOrders.length,
-        totalSales,
+        totalCompanyRevenue,
         totalCommission,
         totalPlatformFees,
+        totalCompanyDeliveryShare,
         estimatedGst,
         gstPct,
         avgDeliveryMinutes,
@@ -147,7 +206,7 @@ export async function GET(req: Request) {
       topVendors,
       topItems,
       riderEfficiency,
-      exportOrders: orders.slice(0, 500),
+      exportOrders,
     });
   } catch (err) {
     return NextResponse.json(

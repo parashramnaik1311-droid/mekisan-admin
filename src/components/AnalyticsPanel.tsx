@@ -11,9 +11,10 @@ interface AnalyticsPayload {
   summary: {
     totalOrders: number;
     validOrders: number;
-    totalSales: number;
+    totalCompanyRevenue: number;
     totalCommission: number;
     totalPlatformFees: number;
+    totalCompanyDeliveryShare: number;
     estimatedGst: number;
     gstPct: number;
     avgDeliveryMinutes: number;
@@ -25,8 +26,8 @@ interface AnalyticsPayload {
     loyalBuyers: number;
     retentionPct: number;
   };
-  topVendors: Array<{ id: string; name: string; district: string; orders: number; revenue: number }>;
-  topItems: Array<{ name: string; quantity: number; revenue: number }>;
+  topVendors: Array<{ id: string; name: string; district: string; orders: number; companyRevenue: number }>;
+  topItems: Array<{ name: string; quantity: number; orders: number }>;
   riderEfficiency: Array<{
     id: string;
     name: string;
@@ -36,7 +37,16 @@ interface AnalyticsPayload {
     acceptancePct: number;
     rating: number;
   }>;
-  exportOrders: Array<Record<string, unknown>>;
+  exportOrders: Array<{
+    order_code: string;
+    shop_name: string;
+    commission_amount: number;
+    platform_fee: number;
+    company_delivery_share: number;
+    company_revenue: number;
+    status: string;
+    created_at: string;
+  }>;
 }
 
 export default function AnalyticsPanel({ onNotify }: AnalyticsPanelProps) {
@@ -63,51 +73,48 @@ export default function AnalyticsPanel({ onNotify }: AnalyticsPanelProps) {
 
   const exportCsv = () => {
     if (!data?.exportOrders?.length) {
-      onNotify("No order records to export.", "err");
+      onNotify("No company revenue records to export.", "err");
       return;
     }
     const headers = [
       "order_code",
-      "farmer_name",
       "shop_name",
-      "total_amount",
       "commission_amount",
       "platform_fee",
-      "delivery_fee",
+      "company_delivery_share",
+      "company_revenue",
       "status",
       "created_at",
     ];
-    const rows = data.exportOrders.map((o) => {
-      const shop = (o.agro_shops as { shop_name?: string } | null)?.shop_name || "";
-      return [
+    const rows = data.exportOrders.map((o) =>
+      [
         o.order_code,
-        o.farmer_name,
-        shop,
-        o.total_amount,
+        o.shop_name,
         o.commission_amount,
         o.platform_fee,
-        o.delivery_fee,
+        o.company_delivery_share,
+        o.company_revenue,
         o.status,
         o.created_at,
       ]
         .map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`)
-        .join(",");
-    });
+        .join(",")
+    );
     const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `mekisan-os-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `mekisan-os-company-revenue-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    onNotify("CSV / Excel report downloaded!");
+    onNotify("Company Revenue CSV / Excel report downloaded!");
   };
 
   if (loading || !data) {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs font-bold text-slate-500">
-        Computing sales, cohorts & rider analytics...
+        Computing company revenue, cohorts & rider analytics...
       </div>
     );
   }
@@ -118,10 +125,10 @@ export default function AnalyticsPanel({ onNotify }: AnalyticsPanelProps) {
         <div>
           <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
             <BarChart2 className="h-5 w-5 text-[#1B5E20]" />
-            Reports & Business Analytics
+            Reports & Company Revenue Analytics
           </h2>
           <p className="text-xs text-slate-500">
-            Sales, commission, GST, top vendors/items, buyer retention cohorts & rider SLA
+            Strictly Company Revenue only (Seller Commission + Platform Fees + 25% Delivery Share) — excludes user/seller GMV
           </p>
         </div>
 
@@ -131,49 +138,57 @@ export default function AnalyticsPanel({ onNotify }: AnalyticsPanelProps) {
           className="inline-flex items-center gap-1.5 rounded-xl bg-[#14532D] px-4 py-2 text-xs font-black text-white shadow-sm"
         >
           <Download className="h-4 w-4 text-[#FDD835]" />
-          <span>Export CSV / Excel</span>
+          <span>Export Company Revenue CSV</span>
         </button>
       </div>
 
-      {/* Top Metrics */}
+      {/* Top Metrics: Strictly Company Revenue Only */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4">
-          <p className="text-[11px] font-bold text-slate-500">Total Sales ({data.summary.validOrders} orders)</p>
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50/70 p-4">
+          <p className="text-[11px] font-bold text-emerald-900">
+            Total Company Revenue ({data.summary.validOrders} orders)
+          </p>
           <p className="mt-1 text-xl font-black text-[#14532D]">
-            ₹{Math.round(data.summary.totalSales).toLocaleString("en-IN")}
+            ₹{Math.round(data.summary.totalCompanyRevenue).toLocaleString("en-IN")}
           </p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4">
-          <p className="text-[11px] font-bold text-slate-500">Commission + Platform Revenue</p>
-          <p className="mt-1 text-xl font-black text-emerald-800">
-            ₹{Math.round(data.summary.totalCommission + data.summary.totalPlatformFees).toLocaleString("en-IN")}
-          </p>
-          <p className="text-[10px] font-semibold text-slate-500">
+          <p className="text-[10px] font-semibold text-emerald-800">
             Est. GST ({data.summary.gstPct}%): ₹{data.summary.estimatedGst}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4">
-          <p className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-            <Users className="h-3.5 w-3.5" /> Customer Retention
+          <p className="text-[11px] font-bold text-slate-500">Company Commission Revenue</p>
+          <p className="mt-1 text-xl font-black text-emerald-800">
+            ₹{Math.round(data.summary.totalCommission).toLocaleString("en-IN")}
           </p>
-          <p className="mt-1 text-xl font-black text-blue-800">{data.cohorts.retentionPct}%</p>
           <p className="text-[10px] font-semibold text-slate-500">
-            {data.cohorts.repeatBuyers + data.cohorts.loyalBuyers} repeat of {data.cohorts.totalUniqueBuyers}
+            Platform Fee: ₹{Math.round(data.summary.totalPlatformFees).toLocaleString("en-IN")}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <p className="text-[11px] font-bold text-slate-500">25% Delivery Fee Share</p>
+          <p className="mt-1 text-xl font-black text-indigo-800">
+            ₹{Math.round(data.summary.totalCompanyDeliveryShare).toLocaleString("en-IN")}
+          </p>
+          <p className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
+            <Users className="h-3 w-3" /> Retention: {data.cohorts.retentionPct}%
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4">
           <p className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-            <Clock className="h-3.5 w-3.5" /> Avg Delivery Time
+            <Clock className="h-3.5 w-3.5" /> Avg Delivery SLA
           </p>
           <p className="mt-1 text-xl font-black text-amber-700">{data.summary.avgDeliveryMinutes} mins</p>
+          <p className="text-[10px] font-semibold text-slate-500">
+            {data.cohorts.repeatBuyers + data.cohorts.loyalBuyers}/{data.cohorts.totalUniqueBuyers} repeat buyers
+          </p>
         </div>
       </div>
 
-      {/* Cohorts + Top Vendors + Top Items */}
+      {/* Cohorts + Top Vendors (Company Revenue) + Top Items (Units Only) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs">
           <h3 className="font-black text-slate-900 flex items-center gap-1.5">
-            <TrendingUp className="h-4 w-4 text-[#1B5E20]" /> Top Vendors / Shops
+            <TrendingUp className="h-4 w-4 text-[#1B5E20]" /> Top Vendors (Company Revenue Share)
           </h3>
           {data.topVendors.map((v, i) => (
             <div key={v.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
@@ -181,21 +196,21 @@ export default function AnalyticsPanel({ onNotify }: AnalyticsPanelProps) {
                 {i + 1}. {v.name}
               </span>
               <span className="font-black text-[#14532D] shrink-0">
-                ₹{Math.round(v.revenue)} ({v.orders})
+                ₹{Math.round(v.companyRevenue)} ({v.orders})
               </span>
             </div>
           ))}
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs">
-          <h3 className="font-black text-slate-900">Top Ordered Items</h3>
+          <h3 className="font-black text-slate-900">Top Ordered Items (Volume)</h3>
           {data.topItems.map((it, i) => (
             <div key={it.name} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
               <span className="font-bold truncate">
                 {i + 1}. {it.name}
               </span>
               <span className="font-black text-emerald-800 shrink-0">
-                {it.quantity} units • ₹{Math.round(it.revenue)}
+                {it.quantity} units ({it.orders} orders)
               </span>
             </div>
           ))}

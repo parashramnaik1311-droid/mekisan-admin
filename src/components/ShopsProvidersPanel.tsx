@@ -232,10 +232,20 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                       className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
                         shop.verified
                           ? "bg-emerald-100 text-emerald-800"
+                          : String(shop.kyc_status || "").toLowerCase() === "rejected"
+                          ? "bg-rose-100 text-rose-800"
+                          : shop.aadhaar_doc_url || shop.license_doc_url
+                          ? "bg-blue-100 text-blue-900"
                           : "bg-amber-100 text-amber-800"
                       }`}
                     >
-                      {shop.verified ? "KYC VERIFIED" : "KYC PENDING"}
+                      {shop.verified
+                        ? "KYC VERIFIED"
+                        : String(shop.kyc_status || "").toLowerCase() === "rejected"
+                        ? "KYC REJECTED"
+                        : shop.aadhaar_doc_url || shop.license_doc_url
+                        ? "DOCS SUBMITTED • APPROVE"
+                        : "NO KYC DOCS"}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
@@ -266,12 +276,55 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                 </span>
               </div>
 
+              {/* Uploaded Seller KYC Documents */}
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {[
+                  { label: "Aadhaar / ID", url: shop.aadhaar_doc_url },
+                  { label: "Krushi / Shop License", url: shop.license_doc_url },
+                  { label: "GST / PAN Doc", url: shop.gst_doc_url },
+                  { label: "Shop Front", url: shop.shop_front_photo_url },
+                ].map((doc) =>
+                  doc.url ? (
+                    <a
+                      key={doc.label}
+                      href={doc.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800 hover:underline"
+                    >
+                      📄 {doc.label} ↗
+                    </a>
+                  ) : (
+                    <span
+                      key={doc.label}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-400"
+                    >
+                      {doc.label}: —
+                    </span>
+                  )
+                )}
+              </div>
+
               {/* Commission % + Timings + Controls */}
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
                   disabled={busyId === shop.id}
-                  onClick={() => void updateShop(shop.id, { verified: !shop.verified })}
+                  onClick={() => {
+                    if (shop.verified) {
+                      const rsn = window.prompt(
+                        `Revoke / Reject KYC for ${shop.shop_name}? Enter reason:`,
+                        "Documents verification failed / unclear"
+                      );
+                      if (rsn === null) return;
+                      void updateShop(shop.id, {
+                        verified: false,
+                        kyc_rejection_reason: rsn.trim() || "Revoked by Admin",
+                      });
+                    } else {
+                      void updateShop(shop.id, { verified: true });
+                    }
+                  }}
                   className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold ${
                     shop.verified
                       ? "border border-rose-200 bg-rose-50 text-rose-700"
@@ -279,7 +332,7 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                   }`}
                 >
                   {shop.verified ? <ShieldX className="h-3.5 w-3.5" /> : <BadgeCheck className="h-3.5 w-3.5" />}
-                  <span>{shop.verified ? "Revoke KYC" : "Approve KYC"}</span>
+                  <span>{shop.verified ? "Revoke / Reject KYC" : "Approve KYC"}</span>
                 </button>
 
                 <button
@@ -345,6 +398,9 @@ export default function ShopsProvidersPanel({ onNotify }: ShopsProvidersPanelPro
                 blockedUntil={shop.blocked_until}
                 isPermanentlyBlocked={shop.is_permanently_blocked}
                 suspensionReason={shop.suspension_reason}
+                strikePaused={shop.strike_paused}
+                strikePausedUntil={shop.strike_paused_until}
+                strikePauseReason={shop.strike_pause_reason}
                 onNotify={onNotify}
                 onUpdated={loadData}
               />

@@ -161,9 +161,13 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
   }, []);
 
   const handleIssueViolationStrike = async (v: RuleViolationItem) => {
+    if (v.strikePaused) {
+      notify("Strikes are temporarily stopped (Admin Hold). Click 'Resume Strike' first.", "err");
+      return;
+    }
     const nextStrike = Math.min(3, v.strikeCount + 1);
     const reason = window.prompt(
-      `Issue Strike ${nextStrike}/3 to ${v.name} (${v.userType.toUpperCase()}):\nRule: ${v.ruleCode}`,
+      `MANUAL STRIKE ONLY: Issue Strike ${nextStrike}/3 to ${v.name} (${v.userType.toUpperCase()}):\nRule: ${v.ruleCode}`,
       v.description
     );
     if (!reason) return;
@@ -181,10 +185,47 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
       });
       const json = (await res.json()) as { label?: string; error?: string };
       if (!res.ok) throw new Error(json.error || "Strike failed");
-      notify(json.label || "Fraud strike applied!");
+      notify(json.label || "Manual fraud strike applied!");
       await loadOverview();
     } catch (err) {
       notify(err instanceof Error ? err.message : "Strike failed", "err");
+    }
+  };
+
+  const handleToggleViolationStrikeHold = async (v: RuleViolationItem) => {
+    const resuming = v.strikePaused;
+    let reason = "Resumed by Admin";
+    let pauseDays = 7;
+    if (!resuming) {
+      const entered = window.prompt(
+        `Temporarily STOP strikes for ${v.name} (${v.userType.toUpperCase()})?\nEnter hold note:`,
+        `Admin Hold on ${v.ruleCode} — Do not strike`
+      );
+      if (entered === null) return;
+      reason = entered.trim() || "Strike temporarily stopped by Admin";
+      const daysInput = window.prompt("Stop strikes for how many days? (0 = Hold until manual resume)", "7");
+      if (daysInput === null) return;
+      pauseDays = Math.max(0, Number(daysInput) || 0);
+    }
+    try {
+      const res = await fetch("/api/admin/strikes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetType: v.userType,
+          targetId: v.entityId,
+          userId: v.userId,
+          reason,
+          pauseDays,
+          action: resuming ? "resume_strike" : "pause_strike",
+        }),
+      });
+      const json = (await res.json()) as { label?: string; error?: string };
+      if (!res.ok) throw new Error(json.error || "Action failed");
+      notify(json.label || (resuming ? "Strikes resumed!" : "Strike temporarily stopped!"));
+      await loadOverview();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Action failed", "err");
     }
   };
 
@@ -473,14 +514,30 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-700">{v.description}</p>
-                      <div className="flex gap-1.5 pt-1">
+                      <div className="flex flex-wrap gap-1.5 pt-1">
                         <button
                           type="button"
+                          disabled={v.isPermanentlyBlocked || v.strikePaused}
                           onClick={() => void handleIssueViolationStrike(v)}
-                          className="rounded-lg bg-rose-600 px-2.5 py-1 text-[10px] font-black text-white"
+                          className="rounded-lg bg-rose-600 px-2.5 py-1 text-[10px] font-black text-white disabled:opacity-45"
                         >
-                          Issue Strike ({Math.min(3, v.strikeCount + 1)}/3)
+                          {v.strikePaused
+                            ? "Strike Stopped"
+                            : `Issue Strike (${Math.min(3, v.strikeCount + 1)}/3)`}
                         </button>
+                        {!v.isPermanentlyBlocked && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleViolationStrikeHold(v)}
+                            className={`rounded-lg border px-2.5 py-1 text-[10px] font-black ${
+                              v.strikePaused
+                                ? "border-blue-300 bg-blue-50 text-blue-800"
+                                : "border-amber-300 bg-amber-50 text-amber-900"
+                            }`}
+                          >
+                            {v.strikePaused ? "Resume Strike" : "Stop Strike"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -528,6 +585,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
             loading={loadingOverview}
             onNavigateTab={navigateTab}
             onIssueViolationStrike={handleIssueViolationStrike}
+            onToggleViolationStrikeHold={handleToggleViolationStrikeHold}
             onRefresh={() => void loadOverview()}
           />
         )}

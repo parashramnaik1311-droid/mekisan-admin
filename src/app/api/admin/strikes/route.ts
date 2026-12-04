@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { authorizeAdminApi } from "@/lib/adminAuth";
 import { formatErrorMessage, isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
-import { applyThreeStrikeAction, type StrikeTargetType } from "@/lib/threeStrike";
+import {
+  applyThreeStrikeAction,
+  type StrikeActionType,
+  type StrikeTargetType,
+} from "@/lib/threeStrike";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 
 export async function GET(req: Request) {
@@ -38,7 +42,8 @@ export async function POST(req: Request) {
       targetId: string;
       userId?: string | null;
       reason?: string;
-      action?: "issue_strike" | "unblock";
+      action?: StrikeActionType;
+      pauseDays?: number;
     };
 
     if (
@@ -51,7 +56,16 @@ export async function POST(req: Request) {
       );
     }
 
-    const action = body.action === "unblock" ? "unblock" : "issue_strike";
+    const validActions: StrikeActionType[] = [
+      "issue_strike",
+      "unblock",
+      "pause_strike",
+      "resume_strike",
+    ];
+    const action: StrikeActionType = validActions.includes(body.action as StrikeActionType)
+      ? (body.action as StrikeActionType)
+      : "issue_strike";
+
     if (action === "issue_strike" && !(body.reason || "").trim()) {
       return NextResponse.json(
         { error: "Please provide a fraud / suspicious activity reason." },
@@ -65,6 +79,7 @@ export async function POST(req: Request) {
       userId: body.userId || null,
       reason: body.reason || "",
       action,
+      pauseDays: body.pauseDays,
       actorEmail: auth.session.email,
     });
 

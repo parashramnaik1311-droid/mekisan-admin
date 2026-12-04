@@ -79,6 +79,14 @@ export interface AgroShopRow {
   fssai_no?: string | null;
   gst_number?: string | null;
   verified: boolean;
+  kyc_status?: string | null;
+  kyc_rejection_reason?: string | null;
+  aadhaar_doc_url?: string | null;
+  license_doc_url?: string | null;
+  gst_doc_url?: string | null;
+  shop_front_photo_url?: string | null;
+  kyc_submitted_at?: string | null;
+  kyc_verified_at?: string | null;
   allow_self_delivery?: boolean;
   is_open?: boolean;
   open_time?: string | null;
@@ -90,6 +98,9 @@ export interface AgroShopRow {
   blocked_until?: string | null;
   is_permanently_blocked?: boolean;
   suspension_reason?: string | null;
+  strike_paused?: boolean;
+  strike_paused_until?: string | null;
+  strike_pause_reason?: string | null;
   created_at: string;
 }
 
@@ -164,6 +175,9 @@ export interface DeliveryPartnerRow {
   blocked_until?: string | null;
   is_permanently_blocked?: boolean;
   suspension_reason?: string | null;
+  strike_paused?: boolean;
+  strike_paused_until?: string | null;
+  strike_pause_reason?: string | null;
   created_at: string;
 }
 

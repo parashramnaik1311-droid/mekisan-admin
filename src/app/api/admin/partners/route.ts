@@ -72,6 +72,11 @@ export async function GET(req: Request) {
         ),
         suspension_reason:
           p.suspension_reason ?? (meta?.suspension_reason as string | null) ?? null,
+        strike_paused: Boolean(p.strike_paused || meta?.strike_paused),
+        strike_paused_until:
+          p.strike_paused_until ?? (meta?.strike_paused_until as string | null) ?? null,
+        strike_pause_reason:
+          p.strike_pause_reason ?? (meta?.strike_pause_reason as string | null) ?? null,
       };
     });
 

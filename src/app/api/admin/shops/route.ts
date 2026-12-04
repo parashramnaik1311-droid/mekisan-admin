@@ -13,7 +13,7 @@ export async function GET(req: Request) {
 
   try {
     const sb = getSupabaseAdmin();
-    const [shopsRes, providersRes, menuRes, reviewsRes, settlementsRes, authUsersRes] =
+    const [shopsRes, providersRes, menuRes, reviewsRes, settlementsRes, authUsersRes, photoMapRes] =
       await Promise.all([
         sb.from("agro_shops").select("*").order("created_at", { ascending: false }),
         sb.from("providers").select("*").order("created_at", { ascending: false }),
@@ -38,6 +38,16 @@ export async function GET(req: Request) {
         sb.auth.admin
           .listUsers({ page: 1, perPage: 200 })
           .catch(() => ({ data: { users: [] } })),
+        sb.storage
+          .from("kisan-photos")
+          .download("meta/listing-photos.json")
+          .then(async (r) => {
+            if (r.error || !r.data) return {};
+            const txt = await r.data.text();
+            const parsed = JSON.parse(txt);
+            return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+          })
+          .catch(() => ({} as Record<string, string[]>)),
       ]);
 
     if (shopsRes.error) throw new Error(shopsRes.error.message);
@@ -48,10 +58,31 @@ export async function GET(req: Request) {
       authUserMap.set(u.id, (u.user_metadata || {}) as Record<string, unknown>);
     }
 
+    const photoMap = photoMapRes as Record<string, string[]>;
+
     const shops = (shopsRes.data ?? []).map((s) => {
       const meta = s.owner_user_id ? authUserMap.get(String(s.owner_user_id)) : undefined;
+      const kycFallback = Array.isArray(photoMap[`shop-kyc-docs:${s.id}`])
+        ? photoMap[`shop-kyc-docs:${s.id}`]
+        : [];
+      const aadhaarDoc = s.aadhaar_doc_url || kycFallback[0] || null;
+      const licenseDoc = s.license_doc_url || kycFallback[1] || null;
+      const gstDoc = s.gst_doc_url || kycFallback[2] || null;
+      const shopFrontPhoto = s.shop_front_photo_url || kycFallback[3] || null;
+      const hasDocs = Boolean(aadhaarDoc || licenseDoc || gstDoc || shopFrontPhoto);
       return {
         ...s,
+        aadhaar_doc_url: aadhaarDoc,
+        license_doc_url: licenseDoc,
+        gst_doc_url: gstDoc,
+        shop_front_photo_url: shopFrontPhoto,
+        kyc_status: s.verified
+          ? "verified"
+          : s.kyc_status && String(s.kyc_status).toLowerCase() !== "pending"
+          ? String(s.kyc_status).toLowerCase()
+          : hasDocs
+          ? "submitted"
+          : "pending",
         fraud_strike_count: Math.max(
           Number(s.fraud_strike_count || 0),
           Number(meta?.fraud_strike_count || 0)
@@ -62,6 +93,11 @@ export async function GET(req: Request) {
         ),
         suspension_reason:
           s.suspension_reason ?? (meta?.suspension_reason as string | null) ?? null,
+        strike_paused: Boolean(s.strike_paused || meta?.strike_paused),
+        strike_paused_until:
+          s.strike_paused_until ?? (meta?.strike_paused_until as string | null) ?? null,
+        strike_pause_reason:
+          s.strike_pause_reason ?? (meta?.strike_pause_reason as string | null) ?? null,
       };
     });
 
@@ -89,6 +125,7 @@ export async function PATCH(req: Request) {
       entity: "shop" | "provider" | "shop_product";
       id: string;
       verified?: boolean;
+      kyc_rejection_reason?: string;
       allow_self_delivery?: boolean;
       is_open?: boolean;
       open_time?: string;
@@ -138,6 +175,19 @@ export async function PATCH(req: Request) {
       }
 
       const extendedUpdates: Record<string, unknown> = { ...baseUpdates };
+      if (typeof body.verified === "boolean") {
+        if (body.verified) {
+          extendedUpdates.kyc_status = "verified";
+          extendedUpdates.kyc_verified_at = new Date().toISOString();
+          extendedUpdates.kyc_rejection_reason = null;
+          extendedUpdates.is_open = true;
+        } else {
+          extendedUpdates.kyc_status = "rejected";
+          extendedUpdates.kyc_rejection_reason =
+            body.kyc_rejection_reason || "Documents rejected / revoked by Admin";
+          extendedUpdates.is_open = false;
+        }
+      }
       if (typeof body.is_open === "boolean") extendedUpdates.is_open = body.is_open;
       if (body.open_time !== undefined) extendedUpdates.open_time = body.open_time;
       if (body.close_time !== undefined) extendedUpdates.close_time = body.close_time;

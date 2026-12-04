@@ -11,6 +11,33 @@ export interface RuleViolationItem {
   strikeCount: number;
   blockedUntil: string | null;
   isPermanentlyBlocked: boolean;
+  strikePaused: boolean;
+  strikePausedUntil: string | null;
+  strikePauseReason: string | null;
+}
+
+function resolveHoldState(
+  entity: Record<string, unknown> | null | undefined,
+  meta: Record<string, unknown> | undefined
+) {
+  const rawPaused = Boolean(entity?.strike_paused || meta?.strike_paused);
+  const pausedUntil =
+    (entity?.strike_paused_until as string | null) ??
+    (meta?.strike_paused_until as string | null) ??
+    null;
+  const activeHold = Boolean(
+    rawPaused && (!pausedUntil || new Date(pausedUntil).getTime() > Date.now())
+  );
+  const pauseReason = activeHold
+    ? (entity?.strike_pause_reason as string | null) ??
+      (meta?.strike_pause_reason as string | null) ??
+      "Temporarily stopped by Admin"
+    : null;
+  return {
+    strikePaused: activeHold,
+    strikePausedUntil: activeHold ? pausedUntil : null,
+    strikePauseReason: pauseReason,
+  };
 }
 
 export function detectRuleViolations(params: {
@@ -41,6 +68,7 @@ export function detectRuleViolations(params: {
     );
     const blockedUntil = (p.blocked_until as string | null) ?? (meta?.blocked_until as string | null) ?? null;
     const isPerm = Boolean(p.is_permanently_blocked || meta?.is_permanently_blocked);
+    const hold = resolveHoldState(p, meta);
     const name = String(p.full_name || "Rider");
     const phone = String(p.phone || "-");
 
@@ -65,6 +93,7 @@ export function detectRuleViolations(params: {
         strikeCount,
         blockedUntil,
         isPermanentlyBlocked: isPerm,
+        ...hold,
       });
     }
     if (codCash >= codLimit && codCash > 0) {
@@ -81,6 +110,7 @@ export function detectRuleViolations(params: {
         strikeCount,
         blockedUntil,
         isPermanentlyBlocked: isPerm,
+        ...hold,
       });
     }
     if (declined >= 5 || rating < 3.5) {
@@ -97,6 +127,7 @@ export function detectRuleViolations(params: {
         strikeCount,
         blockedUntil,
         isPermanentlyBlocked: isPerm,
+        ...hold,
       });
     }
   }
@@ -112,6 +143,7 @@ export function detectRuleViolations(params: {
     );
     const blockedUntil = (s.blocked_until as string | null) ?? (meta?.blocked_until as string | null) ?? null;
     const isPerm = Boolean(s.is_permanently_blocked || meta?.is_permanently_blocked);
+    const hold = resolveHoldState(s, meta);
     const name = String(s.shop_name || "Vendor");
     const phone = String(s.phone || "-");
     const rejections = Number(s.seller_rejection_count || 0);
@@ -130,6 +162,7 @@ export function detectRuleViolations(params: {
         strikeCount,
         blockedUntil,
         isPermanentlyBlocked: isPerm,
+        ...hold,
       });
     }
   }
@@ -150,6 +183,7 @@ export function detectRuleViolations(params: {
 
     if (o.fraud_flagged && buyerId) {
       const meta = params.authUserMap.get(buyerId);
+      const hold = resolveHoldState(null, meta);
       pushViolation({
         id: `viol-b-fraud-${String(o.id)}`,
         userType: "buyer",
@@ -163,6 +197,7 @@ export function detectRuleViolations(params: {
         strikeCount: Number(meta?.fraud_strike_count || 0),
         blockedUntil: (meta?.blocked_until as string | null) ?? null,
         isPermanentlyBlocked: Boolean(meta?.is_permanently_blocked),
+        ...hold,
       });
     }
   }
@@ -170,6 +205,7 @@ export function detectRuleViolations(params: {
   for (const [buyerId, info] of buyerCancels.entries()) {
     if (info.count >= 3) {
       const meta = params.authUserMap.get(buyerId);
+      const hold = resolveHoldState(null, meta);
       pushViolation({
         id: `viol-b-cancel-${buyerId}`,
         userType: "buyer",
@@ -183,6 +219,7 @@ export function detectRuleViolations(params: {
         strikeCount: Number(meta?.fraud_strike_count || 0),
         blockedUntil: (meta?.blocked_until as string | null) ?? null,
         isPermanentlyBlocked: Boolean(meta?.is_permanently_blocked),
+        ...hold,
       });
     }
   }
@@ -197,6 +234,7 @@ export function detectRuleViolations(params: {
     const entityId = riderId || sellerUserId || buyerUserId || String(al.id);
     const userId = sellerUserId || buyerUserId || null;
     const meta = userId ? params.authUserMap.get(userId) : undefined;
+    const hold = resolveHoldState(null, meta);
     pushViolation({
       id: `viol-al-${String(al.id)}`,
       userType: targetType,
@@ -210,6 +248,7 @@ export function detectRuleViolations(params: {
       strikeCount: Number(meta?.fraud_strike_count || 0),
       blockedUntil: (meta?.blocked_until as string | null) ?? null,
       isPermanentlyBlocked: Boolean(meta?.is_permanently_blocked),
+      ...hold,
     });
   }
 

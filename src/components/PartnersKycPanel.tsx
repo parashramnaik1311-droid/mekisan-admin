@@ -392,6 +392,9 @@ export default function PartnersKycPanel({ onNotify }: PartnersKycPanelProps) {
                   blockedUntil={p.blocked_until}
                   isPermanentlyBlocked={p.is_permanently_blocked}
                   suspensionReason={p.suspension_reason}
+                  strikePaused={p.strike_paused}
+                  strikePausedUntil={p.strike_paused_until}
+                  strikePauseReason={p.strike_pause_reason}
                   onNotify={onNotify}
                   onUpdated={loadPartners}
                 />

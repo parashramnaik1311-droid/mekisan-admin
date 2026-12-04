@@ -92,6 +92,9 @@ export async function GET(req: Request) {
         fraudStrikeCount: number;
         blockedUntil: string | null;
         isPermanentlyBlocked: boolean;
+        strikePaused: boolean;
+        strikePausedUntil: string | null;
+        strikePauseReason: string | null;
         ruleViolationNote: string | null;
         lastOrderAt: string | null;
         recentOrders: CustomerOrderSummary[];
@@ -138,6 +141,9 @@ export async function GET(req: Request) {
         fraudStrikeCount: strikes,
         blockedUntil,
         isPermanentlyBlocked: perm,
+        strikePaused: Boolean(meta.strike_paused),
+        strikePausedUntil: (meta.strike_paused_until as string | null) || null,
+        strikePauseReason: (meta.strike_pause_reason as string | null) || null,
         ruleViolationNote: null,
         lastOrderAt: null,
         recentOrders: [],
@@ -165,6 +171,9 @@ export async function GET(req: Request) {
         fraudStrikeCount: 0,
         blockedUntil: null,
         isPermanentlyBlocked: false,
+        strikePaused: false,
+        strikePausedUntil: null,
+        strikePauseReason: null,
         ruleViolationNote: null,
         lastOrderAt: null,
         recentOrders: [],
@@ -179,6 +188,13 @@ export async function GET(req: Request) {
         existing.fraudStrikeCount,
         Number(p.fraud_strike_count || 0)
       );
+      if (p.strike_paused) existing.strikePaused = true;
+      if (!existing.strikePausedUntil && p.strike_paused_until) {
+        existing.strikePausedUntil = String(p.strike_paused_until);
+      }
+      if (!existing.strikePauseReason && p.strike_pause_reason) {
+        existing.strikePauseReason = String(p.strike_pause_reason);
+      }
       customerMap.set(uid, existing);
     }
 
@@ -202,6 +218,9 @@ export async function GET(req: Request) {
         fraudStrikeCount: 0,
         blockedUntil: null,
         isPermanentlyBlocked: false,
+        strikePaused: false,
+        strikePausedUntil: null,
+        strikePauseReason: null,
         ruleViolationNote: null,
         lastOrderAt: null,
         recentOrders: [],

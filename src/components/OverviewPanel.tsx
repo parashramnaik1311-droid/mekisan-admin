@@ -34,6 +34,7 @@ interface OverviewPanelProps {
   loading: boolean;
   onNavigateTab: (tab: string) => void;
   onIssueViolationStrike: (v: RuleViolationItem) => Promise<void>;
+  onToggleViolationStrikeHold: (v: RuleViolationItem) => Promise<void>;
   onRefresh: () => void;
 }
 
@@ -47,6 +48,7 @@ export default function OverviewPanel({
   loading,
   onNavigateTab,
   onIssueViolationStrike,
+  onToggleViolationStrikeHold,
   onRefresh,
 }: OverviewPanelProps) {
   if (loading && !kpis) {
@@ -192,14 +194,18 @@ export default function OverviewPanel({
               Rule Violation Alerts — Immediate Admin Attention ({ruleViolations.length})
             </h3>
             <span className="text-[11px] font-bold text-rose-700">
-              Strike 1: 1d Block • Strike 2: 7d Block • Strike 3: Lifetime Block
+              Manual Strike Only • Hold / Pause available per alert
             </span>
           </div>
           <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 text-xs">
             {ruleViolations.slice(0, 6).map((v) => (
               <div
                 key={v.id}
-                className="rounded-xl border border-rose-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2"
+                className={`rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2 ${
+                  v.strikePaused
+                    ? "border-slate-300 bg-slate-50/90"
+                    : "border-rose-200 bg-white"
+                }`}
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -215,18 +221,41 @@ export default function OverviewPanel({
                         Strikes: {v.strikeCount}/3
                       </span>
                     )}
+                    {v.strikePaused && (
+                      <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-black text-amber-300">
+                        STRIKE STOPPED (HOLD)
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-600 mt-1">{v.description}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void onIssueViolationStrike(v)}
-                  className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-rose-700 shrink-0"
-                >
-                  {v.isPermanentlyBlocked
-                    ? "Lifetime Blocked"
-                    : `Strike ${Math.min(3, v.strikeCount + 1)}/3`}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={v.isPermanentlyBlocked || v.strikePaused}
+                    onClick={() => void onIssueViolationStrike(v)}
+                    className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-black text-white hover:bg-rose-700 disabled:opacity-45"
+                  >
+                    {v.isPermanentlyBlocked
+                      ? "Lifetime Blocked"
+                      : v.strikePaused
+                      ? "Strike Stopped"
+                      : `Strike ${Math.min(3, v.strikeCount + 1)}/3`}
+                  </button>
+                  {!v.isPermanentlyBlocked && (
+                    <button
+                      type="button"
+                      onClick={() => void onToggleViolationStrikeHold(v)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-black ${
+                        v.strikePaused
+                          ? "border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
+                          : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                      }`}
+                    >
+                      {v.strikePaused ? "Resume Strike" : "Stop Strike"}
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
