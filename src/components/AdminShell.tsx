@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   BarChart2,
   Bell,
+  Calculator,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -48,6 +49,7 @@ import AnalyticsPanel from "./AnalyticsPanel";
 import RbacAuditPanel from "./RbacAuditPanel";
 import SystemSettingsPanel from "./SystemSettingsPanel";
 import NotificationsCenterPanel from "./NotificationsCenterPanel";
+import HeaderCalculatorModal from "./HeaderCalculatorModal";
 
 interface AdminShellProps {
   adminEmail: string;
@@ -84,6 +86,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
   const [darkMode, setDarkMode] = useState(false);
   const [globalQuery, setGlobalQuery] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
 
   const [kpis, setKpis] = useState<OverviewKpis | null>(null);
   const [peakHours, setPeakHours] = useState<PeakHourBucket[]>([]);
@@ -347,6 +350,17 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => {
+              setCalcOpen((v) => !v);
+              setNotifOpen(false);
+            }}
+            aria-label="Open Calculator"
+            className="rounded-lg p-1.5 bg-white/10"
+          >
+            <Calculator className="h-4 w-4 text-[#FDD835]" />
+          </button>
+          <button
+            type="button"
             onClick={toggleDarkMode}
             aria-label="Toggle Dark Mode"
             className="rounded-lg p-1.5 bg-white/10"
@@ -483,6 +497,19 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
           </div>
 
           <div className="flex items-center gap-2 relative">
+            <button
+              type="button"
+              onClick={() => {
+                setCalcOpen((v) => !v);
+                setNotifOpen(false);
+              }}
+              aria-label="Open Calculator"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-[#14532D] hover:bg-emerald-100"
+            >
+              <Calculator className="h-4 w-4 text-[#1B5E20]" />
+              <span className="hidden sm:inline">Calculator</span>
+            </button>
+
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -631,6 +658,12 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         {activeTab === "analytics" && <AnalyticsPanel onNotify={notify} />}
         {activeTab === "rbac" && <RbacAuditPanel onNotify={notify} />}
         {activeTab === "settings" && <SystemSettingsPanel onNotify={notify} />}
+
+        <HeaderCalculatorModal
+          open={calcOpen}
+          onClose={() => setCalcOpen(false)}
+          platformConfig={platformConfig}
+        />
       </main>
     </div>
   );
