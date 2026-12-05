@@ -1,7 +1,17 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { BellRing, Send, Sparkles, Smartphone, Trash2, Users } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  BellRing,
+  Check,
+  CheckCheck,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Smartphone,
+  Trash2,
+  Users,
+} from "lucide-react";
 
 interface NotificationsCenterPanelProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
@@ -18,6 +28,10 @@ interface NotificationRow {
   cta_label?: string | null;
   created_by?: string | null;
   created_at: string;
+  is_read?: boolean;
+  read_at?: string | null;
+  read_by?: string | null;
+  read_count?: number;
 }
 
 interface RecipientOption {
@@ -72,10 +86,13 @@ const ZOMATO_TEMPLATES = [
 
 export default function NotificationsCenterPanel({ onNotify }: NotificationsCenterPanelProps) {
   const [migrationMissing, setMigrationMissing] = useState(false);
+  const [readTrackingMissing, setReadTrackingMissing] = useState(false);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [recipients, setRecipients] = useState<RecipientOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [readFilter, setReadFilter] = useState<"all" | "unread" | "read">("all");
 
   const [targetRole, setTargetRole] = useState<"all" | "buyer" | "seller" | "partner">("all");
   const [targetUserId, setTargetUserId] = useState("");
@@ -93,12 +110,14 @@ export default function NotificationsCenterPanel({ onNotify }: NotificationsCent
       const res = await fetch("/api/admin/notifications");
       const json = (await res.json()) as {
         migrationMissing?: boolean;
+        readTrackingMissing?: boolean;
         notifications?: NotificationRow[];
         recipientOptions?: RecipientOption[];
         error?: string;
       };
       if (!res.ok) throw new Error(json.error || "Failed to load notifications");
       setMigrationMissing(Boolean(json.migrationMissing));
+      setReadTrackingMissing(Boolean(json.readTrackingMissing));
       setNotifications(json.notifications ?? []);
       setRecipients(json.recipientOptions ?? []);
     } catch (err) {
@@ -141,6 +160,59 @@ export default function NotificationsCenterPanel({ onNotify }: NotificationsCent
     }
   };
 
+  const handleToggleRead = async (n: NotificationRow) => {
+    const nextRead = !n.is_read;
+    try {
+      const res = await fetch("/api/admin/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: nextRead ? "mark_read" : "mark_unread",
+          id: n.id,
+        }),
+      });
+      const json = (await res.json()) as { notification?: NotificationRow; error?: string };
+      if (!res.ok) throw new Error(json.error || "Update failed");
+      setNotifications((prev) =>
+        prev.map((row) =>
+          row.id === n.id
+            ? {
+                ...row,
+                is_read: nextRead,
+                read_at: json.notification?.read_at ?? (nextRead ? new Date().toISOString() : null),
+                read_by: json.notification?.read_by ?? null,
+              }
+            : row
+        )
+      );
+      onNotify(nextRead ? "Notification marked as read." : "Notification marked as unread.");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Failed", "err");
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setMarkingAll(true);
+    try {
+      const res = await fetch("/api/admin/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_all_read" }),
+      });
+      const json = (await res.json()) as { updatedCount?: number; readAt?: string; error?: string };
+      if (!res.ok) throw new Error(json.error || "Failed to mark all as read");
+      const now = json.readAt || new Date().toISOString();
+      setNotifications((prev) =>
+        prev.map((n) => (n.is_read ? n : { ...n, is_read: true, read_at: now }))
+      );
+      onNotify(`Marked ${json.updatedCount ?? 0} notification(s) as read.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Failed", "err");
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     try {
       const res = await fetch(`/api/admin/notifications?id=${encodeURIComponent(id)}`, {
@@ -158,11 +230,29 @@ export default function NotificationsCenterPanel({ onNotify }: NotificationsCent
     (r) => targetRole === "all" || r.role === targetRole
   );
 
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.is_read).length,
+    [notifications]
+  );
+  const readCount = notifications.length - unreadCount;
+
+  const visibleNotifications = useMemo(() => {
+    if (readFilter === "unread") return notifications.filter((n) => !n.is_read);
+    if (readFilter === "read") return notifications.filter((n) => Boolean(n.is_read));
+    return notifications;
+  }, [notifications, readFilter]);
+
   return (
     <div className="space-y-5">
       {migrationMissing && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-900">
           Run <code>supabase/migrations/021_kyc_auto_verify_and_zomato_notifications.sql</code> in Supabase SQL Editor to enable live Zomato-style push notifications.
+        </div>
+      )}
+
+      {!migrationMissing && readTrackingMissing && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-900">
+          Run <code>supabase/migrations/022_per_app_settings_rollout_and_notification_reads.sql</code> in Supabase SQL Editor to enable persistent Notification Mark-as-Read tracking.
         </div>
       )}
 
@@ -382,49 +472,145 @@ export default function NotificationsCenterPanel({ onNotify }: NotificationsCent
         </div>
       </div>
 
-      {/* Sent Notifications Feed */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5 text-xs">
-        <h3 className="text-sm font-black text-slate-900">
-          Recent Sent Notifications ({notifications.length})
-        </h3>
+      {/* Sent Notifications Feed with Mark as Read */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-black text-slate-900">
+              Notification Inbox & Sent Feed ({notifications.length})
+            </h3>
+            <div className="inline-flex rounded-xl bg-slate-100 p-0.5">
+              {(
+                [
+                  { id: "all", label: `All (${notifications.length})` },
+                  { id: "unread", label: `Unread (${unreadCount})` },
+                  { id: "read", label: `Read (${readCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setReadFilter(tab.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                    readFilter === tab.id
+                      ? "bg-[#14532D] text-[#FDD835]"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={markingAll || unreadCount === 0}
+            onClick={() => void handleMarkAllRead()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-black text-[#14532D] hover:bg-emerald-100 disabled:opacity-45"
+          >
+            <CheckCheck className="h-3.5 w-3.5" />
+            <span>{markingAll ? "Marking..." : `Mark All as Read (${unreadCount})`}</span>
+          </button>
+        </div>
+
         {loading ? (
           <p className="text-slate-500 font-bold py-4 text-center">Loading sent history...</p>
-        ) : notifications.length === 0 ? (
+        ) : visibleNotifications.length === 0 ? (
           <p className="text-slate-500 font-semibold py-4 text-center">
-            No notifications sent yet. Send your first Zomato-style broadcast above!
+            {readFilter === "unread"
+              ? "All notifications are marked as read!"
+              : readFilter === "read"
+              ? "No read notifications yet."
+              : "No notifications sent yet. Send your first Zomato-style broadcast above!"}
           </p>
         ) : (
           <div className="space-y-2">
-            {notifications.map((n) => (
-              <div
-                key={n.id}
-                className="rounded-xl border border-slate-100 bg-slate-50 p-3 flex flex-wrap items-start justify-between gap-2"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-[#14532D] px-2 py-0.5 text-[10px] font-black uppercase text-white">
-                      {n.target_user_id ? `${n.target_role} (Direct)` : `All ${n.target_role}`}
-                    </span>
-                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">
-                      {n.badge}
-                    </span>
-                    <span className="font-black text-slate-900">{n.title}</span>
-                  </div>
-                  <p className="text-slate-700">{n.message}</p>
-                  <p className="text-[10px] text-slate-400">
-                    By: {n.created_by || "Admin"} • {new Date(n.created_at).toLocaleString("en-IN")}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(n.id)}
-                  aria-label="Delete notification"
-                  className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+            {visibleNotifications.map((n) => {
+              const isRead = Boolean(n.is_read);
+              return (
+                <div
+                  key={n.id}
+                  className={`rounded-xl border p-3 flex flex-wrap items-start justify-between gap-2 transition ${
+                    isRead
+                      ? "border-slate-100 bg-slate-50/70 opacity-85"
+                      : "border-emerald-200 bg-emerald-50/40"
+                  }`}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!isRead && (
+                        <span
+                          className="h-2 w-2 rounded-full bg-emerald-600 shrink-0"
+                          title="Unread"
+                        />
+                      )}
+                      <span className="rounded-full bg-[#14532D] px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                        {n.target_user_id ? `${n.target_role} (Direct)` : `All ${n.target_role}`}
+                      </span>
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">
+                        {n.badge}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                          isRead
+                            ? "bg-slate-200 text-slate-700"
+                            : "bg-emerald-600 text-white"
+                        }`}
+                      >
+                        {isRead ? "READ" : "UNREAD"}
+                      </span>
+                      {typeof n.read_count === "number" && n.read_count > 0 && (
+                        <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-800">
+                          Read by {n.read_count} user{n.read_count === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      <span className="font-black text-slate-900">{n.title}</span>
+                    </div>
+                    <p className="text-slate-700">{n.message}</p>
+                    <p className="text-[10px] text-slate-400">
+                      By: {n.created_by || "Admin"} •{" "}
+                      {new Date(n.created_at).toLocaleString("en-IN")}
+                      {isRead && n.read_at
+                        ? ` • Marked read ${new Date(n.read_at).toLocaleString("en-IN")}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleRead(n)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-black transition ${
+                        isRead
+                          ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                          : "border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
+                      }`}
+                    >
+                      {isRead ? (
+                        <>
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Mark Unread</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="h-3 w-3" />
+                          <span>Mark as Read</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(n.id)}
+                      aria-label="Delete notification"
+                      className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

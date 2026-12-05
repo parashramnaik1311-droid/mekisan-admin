@@ -6,6 +6,8 @@ import {
   BarChart2,
   Bell,
   Calculator,
+  Check,
+  CheckCheck,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -97,6 +99,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
   const [platformConfig, setPlatformConfig] = useState<PlatformConfigRow | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [toast, setToast] = useState<{ msg: string; type: "ok" | "err" } | null>(null);
+  const [readAlertIds, setReadAlertIds] = useState<string[]>([]);
 
   useEffect(() => {
     try {
@@ -105,10 +108,39 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         setDarkMode(true);
         document.documentElement.classList.add("dark");
       }
+      const savedRead = localStorage.getItem("mekisan_read_rule_alerts");
+      if (savedRead) {
+        const parsed = JSON.parse(savedRead);
+        if (Array.isArray(parsed)) {
+          setReadAlertIds(parsed.map((x) => String(x)));
+        }
+      }
     } catch {
       // Ignore
     }
   }, []);
+
+  const persistReadAlerts = (ids: string[]) => {
+    setReadAlertIds(ids);
+    try {
+      localStorage.setItem("mekisan_read_rule_alerts", JSON.stringify(ids));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const markAlertRead = (id: string) => {
+    if (readAlertIds.includes(id)) return;
+    persistReadAlerts([...readAlertIds, id]);
+  };
+
+  const markAllAlertsRead = () => {
+    const allIds = Array.from(new Set([...readAlertIds, ...ruleViolations.map((v) => v.id)]));
+    persistReadAlerts(allIds);
+    notify("All alerts marked as read.");
+  };
+
+  const unreadAlertsCount = ruleViolations.filter((v) => !readAlertIds.includes(v.id)).length;
 
   const toggleDarkMode = () => {
     setDarkMode((prev) => {
@@ -401,9 +433,9 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
             className="relative rounded-lg p-1.5 bg-white/10"
           >
             <Bell className="h-4 w-4" />
-            {ruleViolations.length > 0 && (
+            {unreadAlertsCount > 0 && (
               <span className="absolute -top-1 -right-1 rounded-full bg-rose-600 px-1 text-[9px] font-black">
-                {ruleViolations.length}
+                {unreadAlertsCount}
               </span>
             )}
           </button>
@@ -560,38 +592,56 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
               type="button"
               onClick={() => setNotifOpen((v) => !v)}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-black ${
-                ruleViolations.length > 0
+                unreadAlertsCount > 0
                   ? "border-rose-300 bg-rose-50 text-rose-800"
                   : "border-slate-200 bg-slate-50 text-slate-700"
               }`}
             >
               <Bell className="h-4 w-4" />
-              <span>Alerts ({ruleViolations.length})</span>
+              <span>Alerts ({unreadAlertsCount})</span>
             </button>
 
             {notifOpen && (
               <div className="fixed left-4 right-4 top-16 sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:absolute z-50 sm:w-96 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl space-y-2.5 max-h-[75vh] overflow-y-auto">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
                   <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                     <ShieldAlert className="h-4 w-4 text-rose-600" />
-                    Rule Violation Notifications ({ruleViolations.length})
+                    Alerts ({unreadAlertsCount} unread)
                   </span>
-                  <button type="button" onClick={() => setNotifOpen(false)}>
-                    <X className="h-4 w-4 text-slate-400" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {unreadAlertsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllAlertsRead}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[10px] font-black text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <CheckCheck className="h-3 w-3" />
+                        <span>Mark all read</span>
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setNotifOpen(false)}>
+                      <X className="h-4 w-4 text-slate-400" />
+                    </button>
+                  </div>
                 </div>
                 {ruleViolations.length === 0 ? (
                   <p className="text-xs text-slate-500 py-4 text-center font-semibold">
                     No active rule violations detected.
                   </p>
                 ) : (
-                  ruleViolations.map((v) => (
+                  ruleViolations.map((v) => {
+                    const isRead = readAlertIds.includes(v.id);
+                    return (
                     <div
                       key={v.id}
-                      className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5 text-xs space-y-1"
+                      className={`rounded-xl border p-2.5 text-xs space-y-1 ${
+                        isRead
+                          ? "border-slate-200 bg-slate-50 opacity-75"
+                          : "border-rose-200 bg-rose-50/70"
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-black text-rose-900">
+                        <span className={`font-black ${isRead ? "text-slate-700" : "text-rose-900"}`}>
                           [{v.userType.toUpperCase()}] {v.name}
                         </span>
                         <span className="rounded bg-rose-200 px-1.5 py-0.5 text-[9px] font-black text-rose-900">
@@ -600,6 +650,16 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
                       </div>
                       <p className="text-[11px] text-slate-700">{v.description}</p>
                       <div className="flex flex-wrap gap-1.5 pt-1">
+                        {!isRead && (
+                          <button
+                            type="button"
+                            onClick={() => markAlertRead(v.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-[10px] font-black text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>Mark Read</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={v.isPermanentlyBlocked || v.strikePaused}
@@ -640,7 +700,8 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
                         </button>
                       </div>
                     </div>
-                  ))
+                  );
+                  })
                 )}
               </div>
             )}

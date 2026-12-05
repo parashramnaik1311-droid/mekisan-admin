@@ -10,18 +10,44 @@ export async function GET(req: Request) {
 
   try {
     const sb = getSupabaseAdmin();
-    const [notifRes, shopsRes, partnersRes, usersRes] = await Promise.all([
+    const [notifRes, readsRes, shopsRes, partnersRes, usersRes] = await Promise.all([
       sb
         .from("app_notifications")
         .select("*")
         .order("created_at", { ascending: false })
         .limit(80),
+      sb
+        .from("app_notification_reads")
+        .select("notification_id, user_id")
+        .limit(1000),
       sb.from("agro_shops").select("id, owner_user_id, shop_name, owner_name, phone"),
       sb.from("delivery_partners").select("id, user_id, full_name, phone, vehicle_number"),
       sb.auth.admin.listUsers({ page: 1, perPage: 200 }).catch(() => ({ data: { users: [] } })),
     ]);
 
     const migrationMissing = isMissingTableOrColumnError(notifRes.error);
+    const readCountMap = new Map<string, number>();
+    if (!readsRes.error && Array.isArray(readsRes.data)) {
+      for (const r of readsRes.data) {
+        const nid = String(r.notification_id || "");
+        if (!nid) continue;
+        readCountMap.set(nid, (readCountMap.get(nid) ?? 0) + 1);
+      }
+    }
+
+    const notifRows = (notifRes.data ?? []) as Array<Record<string, unknown>>;
+    const readTrackingMissing =
+      !migrationMissing &&
+      (isMissingTableOrColumnError(readsRes.error) ||
+        (notifRows.length > 0 && !("is_read" in notifRows[0])));
+
+    const notifications = notifRows.map((n) => ({
+      ...n,
+      is_read: Boolean(n.is_read ?? false),
+      read_at: (n.read_at as string | null) ?? null,
+      read_by: (n.read_by as string | null) ?? null,
+      read_count: readCountMap.get(String(n.id)) ?? 0,
+    }));
 
     const recipientOptions: Array<{
       userId: string;
@@ -67,7 +93,8 @@ export async function GET(req: Request) {
 
     return NextResponse.json({
       migrationMissing,
-      notifications: notifRes.data ?? [],
+      readTrackingMissing,
+      notifications,
       recipientOptions,
     });
   } catch (err) {
@@ -118,7 +145,6 @@ export async function POST(req: Request) {
       );
     }
 
-    // Best-effort log into marketing_campaigns as well when broadcast
     if (!body.targetUserId) {
       try {
         const sb = getSupabaseAdmin();
@@ -152,6 +178,109 @@ export async function POST(req: Request) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to send notification" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: Request) {
+  const auth = await authorizeAdminApi(req, "notifications");
+  if ("errorResponse" in auth) return auth.errorResponse;
+
+  try {
+    const body = (await req.json()) as {
+      action: "mark_read" | "mark_unread" | "mark_all_read";
+      id?: string;
+      targetRole?: "all" | "buyer" | "seller" | "partner";
+    };
+
+    const sb = getSupabaseAdmin();
+    const now = new Date().toISOString();
+
+    if (body.action === "mark_all_read") {
+      let query = sb
+        .from("app_notifications")
+        .update({
+          is_read: true,
+          read_at: now,
+          read_by: auth.session.email,
+        })
+        .eq("is_read", false);
+
+      if (body.targetRole && body.targetRole !== "all") {
+        query = query.eq("target_role", body.targetRole);
+      }
+
+      const { data, error } = await query.select("id");
+      if (error) {
+        if (isMissingTableOrColumnError(error)) {
+          return NextResponse.json(
+            {
+              error:
+                "Run supabase/migrations/022_per_app_settings_rollout_and_notification_reads.sql in Supabase SQL Editor first.",
+            },
+            { status: 400 }
+          );
+        }
+        throw error;
+      }
+
+      await logAdminAudit({
+        actorEmail: auth.session.email,
+        actorRole: auth.session.role,
+        action: "NOTIFICATIONS_ALL_MARKED_READ",
+        entityType: "app_notifications",
+        entityId: body.targetRole || "all",
+        details: { count: data?.length ?? 0 },
+        req,
+      });
+
+      return NextResponse.json({ ok: true, updatedCount: data?.length ?? 0, readAt: now });
+    }
+
+    if (!body.id) {
+      return NextResponse.json({ error: "Missing notification id." }, { status: 400 });
+    }
+
+    const markAsRead = body.action !== "mark_unread";
+    const { data, error } = await sb
+      .from("app_notifications")
+      .update({
+        is_read: markAsRead,
+        read_at: markAsRead ? now : null,
+        read_by: markAsRead ? auth.session.email : null,
+      })
+      .eq("id", body.id)
+      .select("*")
+      .single();
+
+    if (error) {
+      if (isMissingTableOrColumnError(error)) {
+        return NextResponse.json(
+          {
+            error:
+              "Run supabase/migrations/022_per_app_settings_rollout_and_notification_reads.sql in Supabase SQL Editor first.",
+          },
+          { status: 400 }
+        );
+      }
+      throw error;
+    }
+
+    await logAdminAudit({
+      actorEmail: auth.session.email,
+      actorRole: auth.session.role,
+      action: markAsRead ? "NOTIFICATION_MARKED_READ" : "NOTIFICATION_MARKED_UNREAD",
+      entityType: "app_notifications",
+      entityId: body.id,
+      details: { is_read: markAsRead },
+      req,
+    });
+
+    return NextResponse.json({ ok: true, notification: data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update notification read status" },
       { status: 500 }
     );
   }
