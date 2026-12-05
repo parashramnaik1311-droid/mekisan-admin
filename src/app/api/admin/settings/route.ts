@@ -8,8 +8,33 @@ import {
   normalizeAppSettings,
   normalizeGlobalSettings,
 } from "@/lib/appConfig";
-import { isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
+import { formatErrorMessage, isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+
+async function upsertSettingsRowsIndividually(
+  sb: SupabaseClient,
+  rows: Array<Record<string, unknown>>
+): Promise<{ rows: Array<Record<string, unknown>>; error: unknown }> {
+  const results = await Promise.all(
+    rows.map((row) =>
+      sb
+        .from("app_system_settings")
+        .upsert(row, { onConflict: "setting_key" })
+        .select("*")
+        .maybeSingle()
+    )
+  );
+  for (const res of results) {
+    if (res.error) return { rows: [], error: res.error };
+  }
+  return {
+    rows: results
+      .map((r) => r.data as Record<string, unknown> | null)
+      .filter((r): r is Record<string, unknown> => Boolean(r)),
+    error: null,
+  };
+}
 
 export interface TestUserOption {
   userId: string;
@@ -219,9 +244,7 @@ export async function PATCH(req: Request) {
         }),
       ];
 
-      const { error } = await sb
-        .from("app_system_settings")
-        .upsert(rowsToUpsert, { onConflict: "setting_key" });
+      const { error } = await upsertSettingsRowsIndividually(sb, rowsToUpsert);
 
       if (error) {
         if (isMissingTableOrColumnError(error)) {
@@ -233,7 +256,10 @@ export async function PATCH(req: Request) {
             { status: 400 }
           );
         }
-        throw error;
+        return NextResponse.json(
+          { error: formatErrorMessage(error, "Failed to update maintenance mode") },
+          { status: 500 }
+        );
       }
 
       await logAdminAudit({
@@ -331,10 +357,7 @@ export async function PATCH(req: Request) {
       }
     }
 
-    const { data, error } = await sb
-      .from("app_system_settings")
-      .upsert(upsertRows, { onConflict: "setting_key" })
-      .select("*");
+    const { rows: data, error } = await upsertSettingsRowsIndividually(sb, upsertRows);
 
     if (error) {
       if (isMissingTableOrColumnError(error)) {
@@ -346,7 +369,10 @@ export async function PATCH(req: Request) {
           { status: 400 }
         );
       }
-      throw error;
+      return NextResponse.json(
+        { error: formatErrorMessage(error, "Failed to save settings") },
+        { status: 500 }
+      );
     }
 
     await logAdminAudit({
@@ -391,7 +417,7 @@ export async function PATCH(req: Request) {
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to save settings" },
+      { error: formatErrorMessage(err, "Failed to save settings") },
       { status: 500 }
     );
   }

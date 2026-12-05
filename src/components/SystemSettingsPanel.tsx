@@ -381,6 +381,20 @@ export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelPro
           })}
         </div>
 
+        <label className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-white/80 px-3 py-2 font-black text-amber-950 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={globalSettings.maintenance_mode}
+            onChange={(e) =>
+              setGlobalSettings((g) => ({ ...g, maintenance_mode: e.target.checked }))
+            }
+            className="h-4 w-4 accent-amber-600"
+          />
+          <span>
+            Global Maintenance Lock (Forces ALL apps into maintenance when checked)
+          </span>
+        </label>
+
         <label className="block space-y-1">
           <span className="font-bold text-slate-700">
             Global Maintenance Message (shown when All-Apps Maintenance is ON)
