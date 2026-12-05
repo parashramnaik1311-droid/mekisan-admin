@@ -67,20 +67,40 @@ export async function POST(req: Request) {
     const envAllowed = getAllowedAdminEmails();
     const isEnvWhitelisted = isEmailAllowedAdmin(email);
 
-    // Also look up staff RBAC role if configured in admin_staff_roles
+    // Look up staff RBAC role, Employee ID & custom section permissions in admin_staff_roles
     let staffRole: AdminRole | null = null;
+    let staffDisabled = false;
+    let staffEmployeeId: string | undefined;
+    let staffPermissions: string[] | undefined;
     try {
       const sbAdmin = getSupabaseAdmin();
       const { data: staff } = await sbAdmin
         .from("admin_staff_roles")
-        .select("role, is_active")
+        .select("*")
         .eq("email", email)
         .maybeSingle();
-      if (staff?.is_active && isValidAdminRole(staff.role)) {
-        staffRole = staff.role;
+      if (staff) {
+        if (staff.is_active === false) {
+          staffDisabled = true;
+        } else if (isValidAdminRole(staff.role)) {
+          staffRole = staff.role;
+        }
+        if (staff.employee_id) {
+          staffEmployeeId = String(staff.employee_id);
+        }
+        if (Array.isArray(staff.custom_permissions) && staff.custom_permissions.length > 0) {
+          staffPermissions = staff.custom_permissions.map((s: unknown) => String(s));
+        }
       }
     } catch {
-      // Migration 018 optional before SQL push
+      // Migration 018/023 optional before SQL push
+    }
+
+    if (staffDisabled && !isEnvWhitelisted) {
+      return NextResponse.json(
+        { error: "Access disabled by Super Admin. Contact your administrator." },
+        { status: 403 }
+      );
     }
 
     if (envAllowed.length === 0 && !staffRole) {
@@ -128,7 +148,19 @@ export async function POST(req: Request) {
       email,
       role: resolvedRole,
       authMode,
+      ...(staffEmployeeId ? { employeeId: staffEmployeeId } : {}),
+      ...(staffPermissions ? { permissions: staffPermissions } : {}),
     });
+
+    try {
+      const sbAdmin = getSupabaseAdmin();
+      await sbAdmin
+        .from("admin_staff_roles")
+        .update({ last_login_at: new Date().toISOString() })
+        .eq("email", email);
+    } catch {
+      // Ignore if migration 023 not yet run
+    }
 
     await logAdminAudit({
       actorEmail: email,

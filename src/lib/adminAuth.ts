@@ -78,7 +78,7 @@ export async function authorizeAdminApi(
       ),
     };
   }
-  if (requiredSection && !canAccessSection(session.role, requiredSection)) {
+  if (requiredSection && !canAccessSection(session.role, requiredSection, session.permissions)) {
     return {
       errorResponse: NextResponse.json(
         {

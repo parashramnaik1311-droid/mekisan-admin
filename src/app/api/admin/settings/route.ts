@@ -7,6 +7,7 @@ import {
   type AppSpecificSettings,
   normalizeAppSettings,
   normalizeGlobalSettings,
+  normalizeUiThemeConfig,
 } from "@/lib/appConfig";
 import { formatErrorMessage, isMissingTableOrColumnError, logAdminAudit } from "@/lib/auditLog";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -93,6 +94,7 @@ export async function GET(req: Request) {
         return Boolean(r && "update_rollout_mode" in r);
       });
     const perAppMigrationMissing = !migrationMissing && !hasRolloutCols;
+    const themeMigrationMissing = !migrationMissing && Boolean(defaultRow && !("ui_theme_config" in defaultRow));
 
     const testUserOptions: TestUserOption[] = [];
     const seen = new Set<string>();
@@ -164,6 +166,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       migrationMissing,
       perAppMigrationMissing,
+      themeMigrationMissing,
       settings: globalSettings,
       globalSettings,
       appSettings,
@@ -283,6 +286,7 @@ export async function PATCH(req: Request) {
       | Partial<Record<AppKey, Record<string, unknown>>>
       | undefined;
 
+    const normalizedUiTheme = normalizeUiThemeConfig(globalInput.ui_theme_config);
     const upsertRows: Array<Record<string, unknown>> = [
       {
         setting_key: "default",
@@ -304,6 +308,7 @@ export async function PATCH(req: Request) {
         privacy_policy_text: normalizedGlobal.privacy_policy_text,
         faqs: normalizedGlobal.faqs,
         integration_providers: normalizedGlobal.integration_providers,
+        ui_theme_config: normalizedUiTheme,
         updated_at: now,
       },
     ];
@@ -357,7 +362,21 @@ export async function PATCH(req: Request) {
       }
     }
 
-    const { rows: data, error } = await upsertSettingsRowsIndividually(sb, upsertRows);
+    let themeMigrationWarning = false;
+    let { rows: data, error } = await upsertSettingsRowsIndividually(sb, upsertRows);
+
+    // Graceful retry if Migration 023 (ui_theme_config column) has not been applied yet
+    if (error && isMissingTableOrColumnError(error) && /ui_theme_config/i.test(formatErrorMessage(error))) {
+      themeMigrationWarning = true;
+      const fallbackRows = upsertRows.map((r) => {
+        const copy = { ...r };
+        delete copy.ui_theme_config;
+        return copy;
+      });
+      const retryRes = await upsertSettingsRowsIndividually(sb, fallbackRows);
+      data = retryRes.rows;
+      error = retryRes.error;
+    }
 
     if (error) {
       if (isMissingTableOrColumnError(error)) {
@@ -414,6 +433,7 @@ export async function PATCH(req: Request) {
       settings: updatedGlobal,
       globalSettings: updatedGlobal,
       appSettings: updatedApps,
+      themeMigrationMissing: themeMigrationWarning,
     });
   } catch (err) {
     return NextResponse.json(

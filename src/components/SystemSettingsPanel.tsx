@@ -6,14 +6,18 @@ import {
   CheckCircle2,
   FlaskConical,
   Key,
+  Moon,
+  Palette,
   Power,
   Rocket,
+  RotateCcw,
   Save,
   Search,
   Settings,
   ShieldAlert,
   Smartphone,
   Store,
+  Sun,
   Truck,
   UserPlus,
   Users,
@@ -25,13 +29,18 @@ import {
   type AppSpecificSettings,
   createDefaultAppSettings,
   DEFAULT_GLOBAL_SETTINGS,
+  DEFAULT_UI_THEME_CONFIG,
   type GlobalSystemSettings,
   normalizePhoneDigits,
+  normalizeUiThemeConfig,
   type RolloutMode,
+  type ThemeModeStyle,
+  type UiThemeConfig,
 } from "@/lib/appConfig";
 
 interface SystemSettingsPanelProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
+  onThemeUpdated?: (theme: UiThemeConfig) => void;
 }
 
 interface TestUserOption {
@@ -71,9 +80,14 @@ const APP_TAB_META: Record<
   },
 };
 
-export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelProps) {
+export default function SystemSettingsPanel({
+  onNotify,
+  onThemeUpdated,
+}: SystemSettingsPanelProps) {
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [perAppMigrationMissing, setPerAppMigrationMissing] = useState(false);
+  const [themeMigrationMissing, setThemeMigrationMissing] = useState(false);
+  const [themeTab, setThemeTab] = useState<"light" | "dark">("light");
   const [saving, setSaving] = useState(false);
   const [togglingAllMaint, setTogglingAllMaint] = useState(false);
 
@@ -106,6 +120,7 @@ export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelPro
       const json = (await res.json()) as {
         migrationMissing?: boolean;
         perAppMigrationMissing?: boolean;
+        themeMigrationMissing?: boolean;
         globalSettings?: GlobalSystemSettings;
         settings?: GlobalSystemSettings;
         appSettings?: Record<AppKey, AppSpecificSettings>;
@@ -116,8 +131,14 @@ export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelPro
       if (!res.ok) throw new Error(json.error || "Load failed");
       setMigrationMissing(Boolean(json.migrationMissing));
       setPerAppMigrationMissing(Boolean(json.perAppMigrationMissing));
+      setThemeMigrationMissing(Boolean(json.themeMigrationMissing));
       const g = json.globalSettings ?? json.settings;
-      if (g) setGlobalSettings(g);
+      if (g) {
+        setGlobalSettings(g);
+        if (g.ui_theme_config && onThemeUpdated) {
+          onThemeUpdated(normalizeUiThemeConfig(g.ui_theme_config));
+        }
+      }
       if (json.appSettings) setAppSettings(json.appSettings);
       if (json.testUserOptions) setTestUserOptions(json.testUserOptions);
       if (json.apiKeyStatus) setApiKeyStatus(json.apiKeyStatus);
@@ -130,6 +151,39 @@ export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelPro
     void loadSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const uiTheme: UiThemeConfig = normalizeUiThemeConfig(globalSettings.ui_theme_config);
+  const currentThemeModeStyle: ThemeModeStyle = uiTheme[themeTab];
+
+  const updateThemeField = <K extends keyof ThemeModeStyle>(
+    field: K,
+    value: ThemeModeStyle[K]
+  ) => {
+    setGlobalSettings((prev) => {
+      const current = normalizeUiThemeConfig(prev.ui_theme_config);
+      const updated: UiThemeConfig = {
+        ...current,
+        [themeTab]: {
+          ...current[themeTab],
+          [field]: value,
+        },
+      };
+      if (onThemeUpdated) onThemeUpdated(updated);
+      return { ...prev, ui_theme_config: updated };
+    });
+  };
+
+  const resetThemeModeDefaults = () => {
+    setGlobalSettings((prev) => {
+      const current = normalizeUiThemeConfig(prev.ui_theme_config);
+      const updated: UiThemeConfig = {
+        ...current,
+        [themeTab]: { ...DEFAULT_UI_THEME_CONFIG[themeTab] },
+      };
+      if (onThemeUpdated) onThemeUpdated(updated);
+      return { ...prev, ui_theme_config: updated };
+    });
+  };
 
   const currentApp = appSettings[activeAppTab];
 
@@ -204,13 +258,24 @@ export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelPro
       const json = (await res.json()) as {
         globalSettings?: GlobalSystemSettings;
         appSettings?: Record<AppKey, AppSpecificSettings>;
+        themeMigrationMissing?: boolean;
         error?: string;
       };
       if (!res.ok) throw new Error(json.error || "Save failed");
-      if (json.globalSettings) setGlobalSettings(json.globalSettings);
+      if (json.globalSettings) {
+        setGlobalSettings(json.globalSettings);
+        if (json.globalSettings.ui_theme_config && onThemeUpdated) {
+          onThemeUpdated(normalizeUiThemeConfig(json.globalSettings.ui_theme_config));
+        }
+      }
       if (json.appSettings) setAppSettings(json.appSettings);
       setPerAppMigrationMissing(false);
-      onNotify("All App & System Settings saved cleanly!");
+      setThemeMigrationMissing(Boolean(json.themeMigrationMissing));
+      onNotify(
+        json.themeMigrationMissing
+          ? "Settings saved! Run Migration 023 in Supabase to persist Custom Theme colors."
+          : "All App, Theme & System Settings saved cleanly!"
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Save failed", "err");
     } finally {
@@ -1120,7 +1185,192 @@ export default function SystemSettingsPanel({ onNotify }: SystemSettingsPanelPro
         </div>
       </div>
 
-      {/* 5. API Keys Readiness */}
+      {/* 5. Admin Panel Light Mode & Dark Mode Theme Customizer */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+              <Palette className="h-4 w-4 text-[#1B5E20]" />
+              Light Mode &amp; Dark Mode Appearance Customizer (Colors, Box Style &amp; Text Size)
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Customize background, box/card color, borders, text color &amp; font size independently for Light Mode and Dark Mode
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setThemeTab("light")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                themeTab === "light"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5 text-amber-500" />
+              <span>Light Mode</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setThemeTab("dark")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                themeTab === "dark"
+                  ? "bg-[#14532D] text-[#FDD835] shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Moon className="h-3.5 w-3.5" />
+              <span>Dark Mode</span>
+            </button>
+          </div>
+        </div>
+
+        {themeMigrationMissing && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">
+            Run <code>supabase/migrations/023_admin_profile_theme_and_8h_session.sql</code> in Supabase SQL Editor to persist custom theme colors in DB.
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="lg:col-span-2 grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
+            {(
+              [
+                { key: "bg_color", label: "Page Background" },
+                { key: "card_bg_color", label: "Box / Card Color" },
+                { key: "border_color", label: "Box Border Color" },
+                { key: "heading_color", label: "Heading Text Color" },
+                { key: "text_color", label: "Body Text Color" },
+                { key: "muted_text_color", label: "Secondary Text Color" },
+                { key: "accent_color", label: "Primary Accent Color" },
+              ] as const
+            ).map((item) => (
+              <label
+                key={item.key}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5"
+              >
+                <span className="block font-bold text-slate-700 text-[11px]">{item.label}</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={currentThemeModeStyle[item.key]}
+                    onChange={(e) => updateThemeField(item.key, e.target.value)}
+                    className="h-8 w-10 cursor-pointer rounded-lg border border-slate-200 p-0.5 bg-white shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={currentThemeModeStyle[item.key]}
+                    onChange={(e) => updateThemeField(item.key, e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] font-bold"
+                  />
+                </div>
+              </label>
+            ))}
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-700 text-[11px]">Base Text Size</span>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-900">
+                  {currentThemeModeStyle.font_size_px}px
+                </span>
+              </div>
+              <input
+                type="range"
+                min={11}
+                max={20}
+                value={currentThemeModeStyle.font_size_px}
+                onChange={(e) => updateThemeField("font_size_px", Number(e.target.value))}
+                className="w-full accent-[#14532D]"
+              />
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-700 text-[11px]">Box Corner Radius</span>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-900">
+                  {currentThemeModeStyle.card_radius_px}px
+                </span>
+              </div>
+              <input
+                type="range"
+                min={4}
+                max={28}
+                value={currentThemeModeStyle.card_radius_px}
+                onChange={(e) => updateThemeField("card_radius_px", Number(e.target.value))}
+                className="w-full accent-[#14532D]"
+              />
+            </div>
+          </div>
+
+          {/* Live Preview Box for Selected Mode */}
+          <div
+            className="rounded-2xl p-4 border flex flex-col justify-between gap-3"
+            style={{
+              backgroundColor: currentThemeModeStyle.bg_color,
+              borderColor: currentThemeModeStyle.border_color,
+              fontSize: `${currentThemeModeStyle.font_size_px}px`,
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <span
+                className="text-[10px] font-black uppercase tracking-wider"
+                style={{ color: currentThemeModeStyle.muted_text_color }}
+              >
+                {themeTab === "dark" ? "🌙 Dark Mode Preview" : "☀️ Light Mode Preview"}
+              </span>
+              <button
+                type="button"
+                onClick={resetThemeModeDefaults}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-black border"
+                style={{
+                  backgroundColor: currentThemeModeStyle.card_bg_color,
+                  borderColor: currentThemeModeStyle.border_color,
+                  color: currentThemeModeStyle.text_color,
+                }}
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            </div>
+
+            <div
+              className="p-3.5 border space-y-1.5 shadow-sm"
+              style={{
+                backgroundColor: currentThemeModeStyle.card_bg_color,
+                borderColor: currentThemeModeStyle.border_color,
+                borderRadius: `${currentThemeModeStyle.card_radius_px}px`,
+              }}
+            >
+              <p
+                className="font-black leading-tight"
+                style={{ color: currentThemeModeStyle.heading_color }}
+              >
+                Me-Kisan OS Sample Box
+              </p>
+              <p
+                className="font-medium leading-snug"
+                style={{ color: currentThemeModeStyle.text_color }}
+              >
+                Live body text ({currentThemeModeStyle.font_size_px}px) inside your customized box.
+              </p>
+              <p
+                className="text-[11px] font-semibold"
+                style={{ color: currentThemeModeStyle.muted_text_color }}
+              >
+                Secondary / muted helper label preview
+              </p>
+              <span
+                className="inline-block mt-1 rounded-lg px-3 py-1 text-[11px] font-black text-white"
+                style={{ backgroundColor: currentThemeModeStyle.accent_color }}
+              >
+                Accent Action
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 6. API Keys Readiness */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
         <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
           <Key className="h-4 w-4 text-[#1B5E20]" />

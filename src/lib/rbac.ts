@@ -71,6 +71,28 @@ export function isValidAdminRole(value: unknown): value is AdminRole {
   return typeof value === "string" && (ALL_ADMIN_ROLES as string[]).includes(value);
 }
 
-export function canAccessSection(role: AdminRole, section: AdminSectionId): boolean {
-  return (ROLE_PERMISSIONS[role] || []).includes(section);
+export function getEffectivePermissions(
+  role: AdminRole,
+  customPermissions?: string[] | null
+): AdminSectionId[] {
+  if (role === "super_admin") {
+    return ROLE_PERMISSIONS.super_admin;
+  }
+  if (Array.isArray(customPermissions) && customPermissions.length > 0) {
+    const valid = customPermissions.filter((s): s is AdminSectionId =>
+      ROLE_PERMISSIONS.super_admin.includes(s as AdminSectionId)
+    );
+    if (valid.length > 0) {
+      return valid.includes("dashboard") ? valid : ["dashboard", ...valid];
+    }
+  }
+  return ROLE_PERMISSIONS[role] || [];
+}
+
+export function canAccessSection(
+  role: AdminRole,
+  section: AdminSectionId,
+  customPermissions?: string[] | null
+): boolean {
+  return getEffectivePermissions(role, customPermissions).includes(section);
 }

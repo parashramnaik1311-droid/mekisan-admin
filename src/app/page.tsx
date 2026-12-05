@@ -15,6 +15,9 @@ export default async function AdminHomePage() {
       adminEmail={session.email}
       adminRole={session.role}
       authMode={session.authMode}
+      sessionExpiresAt={session.exp * 1000}
+      customPermissions={session.permissions}
+      initialEmployeeId={session.employeeId}
     />
   );
 }

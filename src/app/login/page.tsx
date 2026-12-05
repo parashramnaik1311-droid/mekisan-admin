@@ -8,6 +8,7 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next") || "/";
+  const expiredReason = searchParams.get("reason") === "session_expired";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -62,6 +63,14 @@ function LoginForm() {
         </div>
 
         {/* 4. Email box + 5. Password box + 6. Login button */}
+        {expiredReason && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-900">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              Your 8-hour Admin session automatically logged out for security. Please sign in again.
+            </span>
+          </div>
+        )}
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="relative">
             <Mail className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />

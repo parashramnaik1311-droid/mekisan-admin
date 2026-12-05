@@ -33,6 +33,48 @@ export interface AppSpecificSettings {
   updated_at?: string;
 }
 
+export interface ThemeModeStyle {
+  bg_color: string;
+  card_bg_color: string;
+  border_color: string;
+  heading_color: string;
+  text_color: string;
+  muted_text_color: string;
+  accent_color: string;
+  font_size_px: number;
+  card_radius_px: number;
+}
+
+export interface UiThemeConfig {
+  light: ThemeModeStyle;
+  dark: ThemeModeStyle;
+}
+
+export const DEFAULT_UI_THEME_CONFIG: UiThemeConfig = {
+  light: {
+    bg_color: "#f4f7f3",
+    card_bg_color: "#ffffff",
+    border_color: "#e2e8f0",
+    heading_color: "#0f172a",
+    text_color: "#1e293b",
+    muted_text_color: "#64748b",
+    accent_color: "#14532d",
+    font_size_px: 14,
+    card_radius_px: 16,
+  },
+  dark: {
+    bg_color: "#09130d",
+    card_bg_color: "#112018",
+    border_color: "#21382a",
+    heading_color: "#f1f7f3",
+    text_color: "#cfe3d5",
+    muted_text_color: "#93b09c",
+    accent_color: "#8bc34a",
+    font_size_px: 14,
+    card_radius_px: 16,
+  },
+};
+
 export interface GlobalSystemSettings {
   setting_key: "default";
   min_android_version: string;
@@ -60,6 +102,7 @@ export interface GlobalSystemSettings {
     sms_provider: string;
     payment_gateway: string;
   };
+  ui_theme_config?: UiThemeConfig;
   updated_at?: string;
 }
 
@@ -97,6 +140,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSystemSettings = {
     sms_provider: "Supabase OTP / MSG91",
     payment_gateway: "Razorpay Live",
   },
+  ui_theme_config: DEFAULT_UI_THEME_CONFIG,
 };
 
 export function createDefaultAppSettings(
@@ -139,6 +183,38 @@ function toStringArray(value: unknown): string[] {
 export function normalizePhoneDigits(phone: string | null | undefined): string {
   const digits = String(phone || "").replace(/\D/g, "");
   return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeThemeMode(
+  raw: unknown,
+  fallback: ThemeModeStyle
+): ThemeModeStyle {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const safeHex = (v: unknown, def: string) => {
+    const s = String(v || "").trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : def;
+  };
+  const fontRaw = Number(obj.font_size_px ?? fallback.font_size_px);
+  const radRaw = Number(obj.card_radius_px ?? fallback.card_radius_px);
+  return {
+    bg_color: safeHex(obj.bg_color, fallback.bg_color),
+    card_bg_color: safeHex(obj.card_bg_color, fallback.card_bg_color),
+    border_color: safeHex(obj.border_color, fallback.border_color),
+    heading_color: safeHex(obj.heading_color, fallback.heading_color),
+    text_color: safeHex(obj.text_color, fallback.text_color),
+    muted_text_color: safeHex(obj.muted_text_color, fallback.muted_text_color),
+    accent_color: safeHex(obj.accent_color, fallback.accent_color),
+    font_size_px: Number.isFinite(fontRaw) ? Math.max(11, Math.min(20, Math.round(fontRaw))) : fallback.font_size_px,
+    card_radius_px: Number.isFinite(radRaw) ? Math.max(4, Math.min(28, Math.round(radRaw))) : fallback.card_radius_px,
+  };
+}
+
+export function normalizeUiThemeConfig(raw: unknown): UiThemeConfig {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    light: normalizeThemeMode(obj.light, DEFAULT_UI_THEME_CONFIG.light),
+    dark: normalizeThemeMode(obj.dark, DEFAULT_UI_THEME_CONFIG.dark),
+  };
 }
 
 export function normalizeGlobalSettings(
@@ -188,6 +264,7 @@ export function normalizeGlobalSettings(
         providersRaw.payment_gateway || d.integration_providers.payment_gateway
       ),
     },
+    ui_theme_config: normalizeUiThemeConfig(raw?.ui_theme_config),
     updated_at: raw?.updated_at ? String(raw.updated_at) : undefined,
   };
 }

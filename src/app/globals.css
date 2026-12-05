@@ -4,10 +4,28 @@
 
 :root {
   color-scheme: light;
+  --mk-bg: #f4f7f3;
+  --mk-card: #ffffff;
+  --mk-border: #e2e8f0;
+  --mk-heading: #0f172a;
+  --mk-text: #1e293b;
+  --mk-muted: #64748b;
+  --mk-accent: #14532d;
+  --mk-font-size: 14px;
+  --mk-radius: 16px;
 }
 
 html.dark {
   color-scheme: dark;
+  --mk-bg: #09130d;
+  --mk-card: #112018;
+  --mk-border: #21382a;
+  --mk-heading: #f1f7f3;
+  --mk-text: #cfe3d5;
+  --mk-muted: #93b09c;
+  --mk-accent: #8bc34a;
+  --mk-font-size: 14px;
+  --mk-radius: 16px;
 }
 
 html,
@@ -17,9 +35,43 @@ body {
 }
 
 body {
-  background-color: #f4f7f3;
-  color: #0f1f14;
+  background-color: var(--mk-bg);
+  color: var(--mk-text);
+  font-size: var(--mk-font-size);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+main {
+  font-size: var(--mk-font-size);
+}
+
+main .bg-white {
+  background-color: var(--mk-card);
+  border-color: var(--mk-border);
+  color: var(--mk-text);
+}
+
+main .rounded-2xl {
+  border-radius: var(--mk-radius);
+}
+
+main .text-slate-900 {
+  color: var(--mk-heading);
+}
+
+main .text-slate-800,
+main .text-slate-700 {
+  color: var(--mk-text);
+}
+
+main .text-slate-600,
+main .text-slate-500 {
+  color: var(--mk-muted);
+}
+
+main .border-slate-200,
+main .border-slate-100 {
+  border-color: var(--mk-border);
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -31,45 +83,26 @@ body {
 }
 
 html.dark body {
-  background-color: #09130d;
-  color: #e6f2ea;
+  background-color: var(--mk-bg);
+  color: var(--mk-text);
 }
 
 html.dark main .bg-white {
-  background-color: #112018;
-  border-color: #21382a;
-  color: #e6f2ea;
+  background-color: var(--mk-card);
+  border-color: var(--mk-border);
+  color: var(--mk-text);
 }
 
 html.dark main .bg-slate-50,
 html.dark main .bg-slate-100 {
   background-color: #0d1912;
-  border-color: #21382a;
+  border-color: var(--mk-border);
 }
 
 html.dark main input,
 html.dark main select,
 html.dark main textarea {
   background-color: #0a150f;
-  border-color: #274232;
-  color: #ecf7ef;
-}
-
-html.dark main .text-slate-900 {
-  color: #f1f7f3;
-}
-
-html.dark main .text-slate-800,
-html.dark main .text-slate-700 {
-  color: #cfe3d5;
-}
-
-html.dark main .text-slate-600,
-html.dark main .text-slate-500 {
-  color: #93b09c;
-}
-
-html.dark main .border-slate-200,
-html.dark main .border-slate-100 {
-  border-color: #21382a;
+  border-color: var(--mk-border);
+  color: var(--mk-heading);
 }

@@ -1,12 +1,14 @@
 import { isValidAdminRole, type AdminRole } from "./rbac";
 
 export const ADMIN_COOKIE_NAME = "mekisan_admin_session";
-export const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
+export const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 8; // 8 hours strict auto-logout
 
 export interface AdminSessionPayload {
   email: string;
   role: AdminRole;
   authMode: "supabase" | "passcode";
+  employeeId?: string;
+  permissions?: string[];
   iat: number;
   exp: number;
 }

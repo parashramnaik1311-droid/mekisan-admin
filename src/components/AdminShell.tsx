@@ -8,6 +8,7 @@ import {
   Calculator,
   Check,
   CheckCheck,
+  Clock,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -25,10 +26,12 @@ import {
   Store,
   Sun,
   Truck,
+  User,
   Users,
   X,
 } from "lucide-react";
 import { canAccessSection, ROLE_LABELS, type AdminRole, type AdminSectionId } from "@/lib/rbac";
+import { DEFAULT_UI_THEME_CONFIG, normalizeUiThemeConfig, type UiThemeConfig } from "@/lib/appConfig";
 import type { RuleViolationItem } from "@/lib/ruleViolations";
 import type {
   AdminOrderRow,
@@ -52,11 +55,15 @@ import RbacAuditPanel from "./RbacAuditPanel";
 import SystemSettingsPanel from "./SystemSettingsPanel";
 import NotificationsCenterPanel from "./NotificationsCenterPanel";
 import HeaderCalculatorModal from "./HeaderCalculatorModal";
+import AdminProfileModal, { type AdminProfileData } from "./AdminProfileModal";
 
 interface AdminShellProps {
   adminEmail: string;
   adminRole: AdminRole;
   authMode: "supabase" | "passcode";
+  sessionExpiresAt?: number;
+  customPermissions?: string[];
+  initialEmployeeId?: string;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -79,9 +86,18 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "settings", label: "App & System Settings", icon: Settings },
 ];
 
-export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShellProps) {
+export default function AdminShell({
+  adminEmail,
+  adminRole,
+  authMode,
+  sessionExpiresAt,
+  customPermissions,
+  initialEmployeeId,
+}: AdminShellProps) {
   const router = useRouter();
-  const visibleNav = NAV_ITEMS.filter((item) => canAccessSection(adminRole, item.id));
+  const visibleNav = NAV_ITEMS.filter((item) =>
+    canAccessSection(adminRole, item.id, customPermissions)
+  );
   const [activeTab, setActiveTab] = useState<AdminSectionId>(visibleNav[0]?.id ?? "dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -89,6 +105,10 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
   const [globalQuery, setGlobalQuery] = useState("");
   const [notifOpen, setNotifOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [adminProfile, setAdminProfile] = useState<AdminProfileData | null>(null);
+  const [uiThemeConfig, setUiThemeConfig] = useState<UiThemeConfig>(DEFAULT_UI_THEME_CONFIG);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [kpis, setKpis] = useState<OverviewKpis | null>(null);
   const [peakHours, setPeakHours] = useState<PeakHourBucket[]>([]);
@@ -176,6 +196,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         ruleViolations?: RuleViolationItem[];
         quickSearchIndex?: QuickSearchEntry[];
         platformConfig?: PlatformConfigRow | null;
+        uiThemeConfig?: UiThemeConfig;
         error?: string;
       };
       if (!res.ok) throw new Error(json.error || "Failed to load overview");
@@ -186,6 +207,9 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
       setRuleViolations(json.ruleViolations ?? []);
       setQuickSearchIndex(json.quickSearchIndex ?? []);
       setPlatformConfig(json.platformConfig ?? null);
+      if (json.uiThemeConfig) {
+        setUiThemeConfig(normalizeUiThemeConfig(json.uiThemeConfig));
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to load overview", "err");
     } finally {
@@ -193,10 +217,49 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
     }
   };
 
+  const loadAdminProfile = async () => {
+    try {
+      const res = await fetch("/api/admin/profile");
+      if (res.status === 401) {
+        router.replace("/login?reason=session_expired");
+        return;
+      }
+      const json = (await res.json()) as { profile?: AdminProfileData };
+      if (res.ok && json.profile) {
+        setAdminProfile(json.profile);
+      }
+    } catch {
+      // Ignore transient error
+    }
+  };
+
   useEffect(() => {
     void loadOverview();
+    void loadAdminProfile();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const effectiveExpiresAt = adminProfile?.sessionExpiresAt ?? sessionExpiresAt ?? Date.now() + 8 * 3600 * 1000;
+  const remainingMs = Math.max(0, effectiveExpiresAt - nowMs);
+  const remHours = Math.floor(remainingMs / 3600000);
+  const remMins = Math.floor((remainingMs % 3600000) / 60000);
+  const sessionCountdownText = `${remHours}h ${String(remMins).padStart(2, "0")}m`;
+
+  // Strict 8-hour auto-logout enforcement timer
+  useEffect(() => {
+    const tick = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= effectiveExpiresAt) {
+        window.clearInterval(tick);
+        void fetch("/api/auth/logout", { method: "POST" }).finally(() => {
+          router.replace("/login?reason=session_expired");
+          router.refresh();
+        });
+      }
+    }, 30000);
+    return () => window.clearInterval(tick);
+  }, [effectiveExpiresAt, router]);
 
   const handleIssueViolationStrike = async (v: RuleViolationItem) => {
     if (v.strikePaused) {
@@ -278,7 +341,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
     const syncTabFromUrl = () => {
       const sp = new URLSearchParams(window.location.search);
       const tabParam = sp.get("tab") as AdminSectionId | null;
-      if (tabParam && canAccessSection(adminRole, tabParam)) {
+      if (tabParam && canAccessSection(adminRole, tabParam, customPermissions)) {
         setActiveTab(tabParam);
       } else {
         setActiveTab(visibleNav[0]?.id ?? "dashboard");
@@ -295,7 +358,7 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
 
   const navigateTab = (tab: string) => {
     const target = tab as AdminSectionId;
-    if (canAccessSection(adminRole, target)) {
+    if (canAccessSection(adminRole, target, customPermissions)) {
       setActiveTab(target);
       setNotifOpen(false);
       setMobileMenuOpen(false);
@@ -331,8 +394,11 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
       ].slice(0, 8)
     : [];
 
+  const dynamicThemeCss = `:root{--mk-bg:${uiThemeConfig.light.bg_color};--mk-card:${uiThemeConfig.light.card_bg_color};--mk-border:${uiThemeConfig.light.border_color};--mk-heading:${uiThemeConfig.light.heading_color};--mk-text:${uiThemeConfig.light.text_color};--mk-muted:${uiThemeConfig.light.muted_text_color};--mk-accent:${uiThemeConfig.light.accent_color};--mk-font-size:${uiThemeConfig.light.font_size_px}px;--mk-radius:${uiThemeConfig.light.card_radius_px}px;}html.dark{--mk-bg:${uiThemeConfig.dark.bg_color};--mk-card:${uiThemeConfig.dark.card_bg_color};--mk-border:${uiThemeConfig.dark.border_color};--mk-heading:${uiThemeConfig.dark.heading_color};--mk-text:${uiThemeConfig.dark.text_color};--mk-muted:${uiThemeConfig.dark.muted_text_color};--mk-accent:${uiThemeConfig.dark.accent_color};--mk-font-size:${uiThemeConfig.dark.font_size_px}px;--mk-radius:${uiThemeConfig.dark.card_radius_px}px;}`;
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F4F7F3] dark:bg-[#09130D] overflow-x-hidden">
+      <style dangerouslySetInnerHTML={{ __html: dynamicThemeCss }} />
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-[#0F2919] text-white p-4 justify-between shrink-0">
         <div className="space-y-5">
@@ -379,12 +445,41 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         </div>
 
         <div className="space-y-2 border-t border-white/10 pt-3 text-xs">
-          <div className="rounded-xl bg-white/5 px-3 py-2">
-            <p className="text-[10px] uppercase tracking-wider text-[#8BC34A] font-black">
-              {ROLE_LABELS[adminRole]} • {authMode}
-            </p>
-            <p className="font-bold text-white truncate mt-0.5">{adminEmail}</p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="w-full rounded-xl bg-white/5 hover:bg-white/10 px-3 py-2.5 text-left flex items-center gap-2.5 transition"
+          >
+            <div className="h-9 w-9 shrink-0 rounded-xl border border-[#FDD835]/60 bg-white/10 overflow-hidden flex items-center justify-center">
+              {adminProfile?.idPhotoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={adminProfile.idPhotoUrl}
+                  alt={adminProfile.fullName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <User className="h-4 w-4 text-[#FDD835]" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] uppercase tracking-wider text-[#8BC34A] font-black truncate">
+                  {ROLE_LABELS[adminRole]}
+                </span>
+                <span className="rounded bg-[#FDD835] px-1 py-0.5 font-mono text-[9px] font-black text-[#142815]">
+                  {adminProfile?.employeeId || initialEmployeeId || "ID"}
+                </span>
+              </div>
+              <p className="font-bold text-white truncate mt-0.5">
+                {adminProfile?.fullName || adminEmail}
+              </p>
+              <p className="text-[10px] text-emerald-200/80 flex items-center gap-1">
+                <Clock className="h-2.5 w-2.5 text-[#FDD835]" />
+                <span>8h Lock: {sessionCountdownText}</span>
+              </p>
+            </div>
+          </button>
           <button
             type="button"
             onClick={() => void handleLogout()}
@@ -407,7 +502,15 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
             <span className="text-[10px] text-[#8BC34A] font-bold">Admin Panel</span>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            aria-label="Open Admin Profile"
+            className="rounded-lg p-1.5 bg-white/10"
+          >
+            <User className="h-4 w-4 text-[#FDD835]" />
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -557,6 +660,29 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
           </div>
 
           <div className="flex items-center gap-2 relative">
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              aria-label="Open Admin Profile"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
+            >
+              <span className="h-6 w-6 rounded-lg bg-[#14532D] text-[#FDD835] overflow-hidden flex items-center justify-center shrink-0">
+                {adminProfile?.idPhotoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={adminProfile.idPhotoUrl}
+                    alt={adminProfile.fullName}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <User className="h-3.5 w-3.5" />
+                )}
+              </span>
+              <span className="hidden md:inline max-w-[120px] truncate">
+                {adminProfile?.employeeId || ROLE_LABELS[adminRole]}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -746,12 +872,23 @@ export default function AdminShell({ adminEmail, adminRole, authMode }: AdminShe
         {activeTab === "support" && <SupportDisputesPanel onNotify={notify} />}
         {activeTab === "analytics" && <AnalyticsPanel onNotify={notify} />}
         {activeTab === "rbac" && <RbacAuditPanel onNotify={notify} />}
-        {activeTab === "settings" && <SystemSettingsPanel onNotify={notify} />}
+        {activeTab === "settings" && (
+          <SystemSettingsPanel onNotify={notify} onThemeUpdated={setUiThemeConfig} />
+        )}
 
         <HeaderCalculatorModal
           open={calcOpen}
           onClose={() => setCalcOpen(false)}
           platformConfig={platformConfig}
+        />
+        <AdminProfileModal
+          open={profileOpen}
+          onClose={() => setProfileOpen(false)}
+          profile={adminProfile}
+          sessionCountdownText={sessionCountdownText}
+          onProfileSaved={loadAdminProfile}
+          onLogout={handleLogout}
+          onNotify={notify}
         />
       </main>
     </div>

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { normalizeUiThemeConfig } from "@/lib/appConfig";
 import { authorizeAdminApi } from "@/lib/adminAuth";
 import { formatErrorMessage } from "@/lib/auditLog";
 import { detectRuleViolations } from "@/lib/ruleViolations";
@@ -42,7 +43,7 @@ export async function GET(req: Request) {
     }
 
     // Optional / migration 013-019 tables (graceful fallback if not yet created in SQL Editor)
-    const [refundsRes, alertsRes, sellerWdRes, partnerWdRes, rzpRes, profilesRes, authUsersRes] =
+    const [refundsRes, alertsRes, sellerWdRes, partnerWdRes, rzpRes, profilesRes, authUsersRes, sysSettingsRes] =
       await Promise.all([
         sb
           .from("order_refund_requests")
@@ -73,6 +74,12 @@ export async function GET(req: Request) {
         sb.auth.admin
           .listUsers({ page: 1, perPage: 300 })
           .catch(() => ({ data: { users: [] } })),
+        sb
+          .from("app_system_settings")
+          .select("ui_theme_config")
+          .eq("setting_key", "default")
+          .maybeSingle()
+          .then((r) => (r.error ? { data: null } : r)),
       ]);
 
     const orders = (ordersRes.data ?? []) as Array<Record<string, unknown>>;
@@ -294,6 +301,7 @@ export async function GET(req: Request) {
       ruleViolations,
       quickSearchIndex,
       platformConfig: configRes.data ?? null,
+      uiThemeConfig: normalizeUiThemeConfig(sysSettingsRes.data?.ui_theme_config),
     });
   } catch (err) {
     return NextResponse.json(
