@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { uploadOptimizedImage } from "@/lib/imageOptimizer";
 import {
   BadgeCheck,
   Building2,
@@ -49,34 +50,7 @@ interface AdminProfileModalProps {
   onNotify: (msg: string, type?: "ok" | "err") => void;
 }
 
-async function compressPhotoDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image file"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Invalid image file"));
-      img.onload = () => {
-        const maxSize = 360;
-        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(String(reader.result || ""));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/jpeg", 0.8));
-      };
-      img.src = String(reader.result || "");
-    };
-    reader.readAsDataURL(file);
-  });
-}
+
 
 export default function AdminProfileModal({
   open,
@@ -95,6 +69,7 @@ export default function AdminProfileModal({
   const [assignedCity, setAssignedCity] = useState("");
   const [idPhotoUrl, setIdPhotoUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   useEffect(() => {
     if (!profile) return;
@@ -113,11 +88,21 @@ export default function AdminProfileModal({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    setUploadingPhoto(true);
     try {
-      const dataUrl = await compressPhotoDataUrl(file);
-      setIdPhotoUrl(dataUrl);
+      const res = await uploadOptimizedImage({
+        file,
+        bucketName: "avatars",
+        folderPath: `admin-avatars/${profile.employeeId || "staff"}`,
+        category: "avatar",
+        oldImageUrl: idPhotoUrl,
+      });
+      setIdPhotoUrl(res.publicUrl);
+      onNotify(`ID Photo optimized (${Math.max(1, Math.round(res.sizeBytes / 1024))} KB) & uploaded!`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Failed to process ID photo", "err");
+      onNotify(err instanceof Error ? err.message : "Failed to upload ID photo. Please retry.", "err");
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -188,8 +173,12 @@ export default function AdminProfileModal({
                 <User className="h-9 w-9 text-[#FDD835]" />
               )}
               <label className="absolute bottom-0 inset-x-0 bg-black/65 py-0.5 text-center text-[9px] font-black text-[#FDD835] cursor-pointer hover:bg-black/80">
-                <Camera className="inline h-2.5 w-2.5 mr-0.5" />
-                Photo
+                {uploadingPhoto ? (
+                  <Loader2 className="inline h-2.5 w-2.5 mr-0.5 animate-spin" />
+                ) : (
+                  <Camera className="inline h-2.5 w-2.5 mr-0.5" />
+                )}
+                {uploadingPhoto ? "..." : "Photo"}
                 <input
                   type="file"
                   accept="image/*"

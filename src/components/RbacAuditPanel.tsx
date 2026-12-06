@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Camera, History, IdCard, Plus, ShieldAlert, ShieldCheck, User } from "lucide-react";
+import { Camera, History, IdCard, Loader2, Plus, ShieldAlert, ShieldCheck, User } from "lucide-react";
+import { uploadOptimizedImage } from "@/lib/imageOptimizer";
 import { ROLE_LABELS, ROLE_PERMISSIONS, type AdminRole, type AdminSectionId } from "@/lib/rbac";
 import type { FraudAlertRow } from "./AdminTypes";
 
@@ -110,29 +111,28 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleStaffPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const [uploadingStaffPhoto, setUploadingStaffPhoto] = useState(false);
+
+  const handleStaffPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, 320 / Math.max(img.width, img.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          setSPhotoUrl(canvas.toDataURL("image/jpeg", 0.78));
-        } else {
-          setSPhotoUrl(String(reader.result || ""));
-        }
-      };
-      img.src = String(reader.result || "");
-    };
-    reader.readAsDataURL(file);
+    setUploadingStaffPhoto(true);
+    try {
+      const res = await uploadOptimizedImage({
+        file,
+        bucketName: "avatars",
+        folderPath: "admin-avatars/staff",
+        category: "avatar",
+        oldImageUrl: sPhotoUrl,
+      });
+      setSPhotoUrl(res.publicUrl);
+      onNotify(`Staff ID photo optimized (${Math.max(1, Math.round(res.sizeBytes / 1024))} KB) & uploaded!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Failed to upload staff photo. Please retry.", "err");
+    } finally {
+      setUploadingStaffPhoto(false);
+    }
   };
 
   const addStaff = async (e: React.FormEvent) => {
@@ -247,9 +247,19 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
               </div>
               <div className="flex-1 space-y-1">
                 <label className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-extrabold text-[#14532D] cursor-pointer hover:bg-emerald-100">
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>{sPhotoUrl ? "Change ID Photo" : "Upload Staff ID Photo"}</span>
-                  <input type="file" accept="image/*" className="hidden" onChange={handleStaffPhoto} />
+                  {uploadingStaffPhoto ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {uploadingStaffPhoto
+                      ? "Optimizing & Uploading..."
+                      : sPhotoUrl
+                      ? "Change ID Photo"
+                      : "Upload Staff ID Photo"}
+                  </span>
+                  <input type="file" accept="image/*" disabled={uploadingStaffPhoto} className="hidden" onChange={handleStaffPhoto} />
                 </label>
                 <p className="text-[10px] text-slate-400">
                   Displayed on Staff Admin ID Card &amp; Header Profile (auto-logout every 8 hours).
