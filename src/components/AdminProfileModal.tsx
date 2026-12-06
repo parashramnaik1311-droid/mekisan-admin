@@ -98,7 +98,7 @@ export default function AdminProfileModal({
         oldImageUrl: idPhotoUrl,
       });
       setIdPhotoUrl(res.publicUrl);
-      onNotify(`ID Photo optimized (${Math.max(1, Math.round(res.sizeBytes / 1024))} KB) & uploaded!`);
+      onNotify("ID Photo uploaded!");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Failed to upload ID photo. Please retry.", "err");
     } finally {

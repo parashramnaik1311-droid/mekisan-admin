@@ -127,7 +127,7 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
         oldImageUrl: sPhotoUrl,
       });
       setSPhotoUrl(res.publicUrl);
-      onNotify(`Staff ID photo optimized (${Math.max(1, Math.round(res.sizeBytes / 1024))} KB) & uploaded!`);
+      onNotify("Staff ID photo uploaded!");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Failed to upload staff photo. Please retry.", "err");
     } finally {
@@ -254,7 +254,7 @@ export default function RbacAuditPanel({ onNotify }: RbacAuditPanelProps) {
                   )}
                   <span>
                     {uploadingStaffPhoto
-                      ? "Optimizing & Uploading..."
+                      ? "Uploading..."
                       : sPhotoUrl
                       ? "Change ID Photo"
                       : "Upload Staff ID Photo"}
